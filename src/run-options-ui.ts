@@ -16,10 +16,12 @@ export function renderPromptFileSelect(options: PromptFileSelectOptions): HTMLSe
   const { container, scope, port, value, onChange } = options;
   const doc = container.ownerDocument;
   const label = doc.createElement("label");
-  label.className = "setting-item-name";
+  label.className = "st-prompt-file-label";
   label.textContent = options.label ?? `${scope[0].toUpperCase()}${scope.slice(1)} prompt`;
   const select = doc.createElement("select");
   select.className = "dropdown";
+  select.id = `st-prompt-file-${Math.random().toString(36).slice(2)}`;
+  label.htmlFor = select.id;
   select.setAttribute("aria-label", label.textContent);
   const searchButton = doc.createElement("button");
   searchButton.type = "button";
@@ -27,9 +29,12 @@ export function renderPromptFileSelect(options: PromptFileSelectOptions): HTMLSe
   searchButton.textContent = "Search notes";
   const search = doc.createElement("input");
   search.type = "search";
+  search.id = `${select.id}-search`;
   search.className = "text-input";
   search.placeholder = "Filter vault Markdown notes";
   search.setAttribute("aria-label", `Search Markdown notes for ${label.textContent}`);
+  searchButton.setAttribute("aria-controls", search.id);
+  searchButton.setAttribute("aria-expanded", "false");
   search.hidden = true;
   const loadStatus = doc.createElement("span");
   loadStatus.className = "st-prompt-file-status";
@@ -47,7 +52,11 @@ export function renderPromptFileSelect(options: PromptFileSelectOptions): HTMLSe
       option.hidden = !!query && !`${option.textContent} ${option.value}`.toLocaleLowerCase().includes(query);
     }
   };
-  searchButton.addEventListener("click", () => { search.hidden = false; search.focus(); });
+  searchButton.addEventListener("click", () => {
+    search.hidden = false;
+    searchButton.setAttribute("aria-expanded", "true");
+    search.focus();
+  });
   search.addEventListener("input", filterOptions);
   const inherit = doc.createElement("option");
   inherit.value = "";
@@ -115,11 +124,14 @@ export function renderPromptFileSelect(options: PromptFileSelectOptions): HTMLSe
     const path = select.value;
     onChange(path ? { path } : undefined);
   });
+  const field = doc.createElement("div");
+  field.className = "st-prompt-file-field";
   const picker = doc.createElement("div");
   picker.className = "st-prompt-file-picker";
-  picker.append(select, searchButton, search, loadStatus, retry);
-  const field = doc.createElement("div");
-  field.className = "setting-item-control";
+  const controls = doc.createElement("div");
+  controls.className = "st-prompt-file-controls";
+  controls.append(select, searchButton);
+  picker.append(controls, search, loadStatus, retry);
   field.append(label, picker);
   select.addEventListener("change", filterOptions);
   container.append(field);
@@ -150,9 +162,10 @@ export function renderRunOptions(options: RunOptionsRenderOptions): HTMLDetailsE
     onChange({ [key]: value } as Pick<TranscriptionOptions, K>);
 
   if (selection.kind === "folder") {
-    const recursion = doc.createElement("div"); recursion.className = "setting-item-control";
-    const label = doc.createElement("label"); label.className = "setting-item-name"; label.textContent = "Folder contents";
+    const recursion = doc.createElement("div"); recursion.className = "st-option-field";
+    const label = doc.createElement("label"); label.className = "st-option-label"; label.textContent = "Folder contents";
     const select = doc.createElement("select"); select.className = "dropdown"; select.setAttribute("aria-label", "Folder contents");
+    select.id = `st-option-${Math.random().toString(36).slice(2)}`; label.htmlFor = select.id;
     for (const [v, text] of [["", "Use source default"], ["true", "Include subfolders"], ["false", "Only this folder"]]) {
       const item = doc.createElement("option"); item.value = v; item.textContent = text; select.append(item);
     }
@@ -162,18 +175,21 @@ export function renderRunOptions(options: RunOptionsRenderOptions): HTMLDetailsE
     recursion.append(label, select); details.append(recursion);
   }
   if (options.allowOutputOverride) {
-    const destination = doc.createElement("div"); destination.className = "setting-item-control";
-    const label = doc.createElement("label"); label.className = "setting-item-name"; label.textContent = "Transcript folder";
+    const destination = doc.createElement("div"); destination.className = "st-option-field st-option-field-wide";
+    const label = doc.createElement("label"); label.className = "st-option-label"; label.textContent = "Transcript folder";
     const input = doc.createElement("input"); input.className = "text-input"; input.type = "text"; input.value = draft.output ?? "";
     input.placeholder = "Use the default folder"; input.disabled = options.disabled === true;
     input.setAttribute("aria-label", "Transcript folder inside this vault");
+    input.id = `st-option-${Math.random().toString(36).slice(2)}`; label.htmlFor = input.id;
     input.addEventListener("input", () => patch("output", input.value.trim() || undefined));
-    const help = doc.createElement("p"); help.className = "setting-item-description"; help.textContent = "Optional folder inside this vault. Leave blank to use the default destination.";
+    const help = doc.createElement("p"); help.className = "st-option-description"; help.textContent = "Optional folder inside this vault. Leave blank to use the default destination.";
+    help.id = `${input.id}-description`; input.setAttribute("aria-describedby", help.id);
     destination.append(label, input, help); details.append(destination);
   }
-  const profileField = doc.createElement("div"); profileField.className = "setting-item-control";
-  const profileLabel = doc.createElement("label"); profileLabel.className = "setting-item-name"; profileLabel.textContent = "Recognition profile";
+  const profileField = doc.createElement("div"); profileField.className = "st-option-field";
+  const profileLabel = doc.createElement("label"); profileLabel.className = "st-option-label"; profileLabel.textContent = "Recognition profile";
   const profileSelect = doc.createElement("select"); profileSelect.className = "dropdown"; profileSelect.setAttribute("aria-label", "Recognition profile");
+  profileSelect.id = `st-option-${Math.random().toString(36).slice(2)}`; profileLabel.htmlFor = profileSelect.id;
   const defaultProfile = doc.createElement("option"); defaultProfile.value = ""; defaultProfile.textContent = "Use default profile"; profileSelect.append(defaultProfile);
   for (const profile of profiles) { const item = doc.createElement("option"); item.value = profile.id; item.textContent = profile.name; profileSelect.append(item); }
   profileSelect.value = draft.profileId ?? ""; profileSelect.disabled = options.disabled === true;

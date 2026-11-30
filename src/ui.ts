@@ -2743,7 +2743,7 @@ class MirrorsModal extends Modal {
       "Markdown transcripts are saved here inside the vault.",
     );
     const outputField = outputFolderInput.closest<HTMLElement>(".st-field");
-    outputField?.classList.add("st-output-folder-field");
+    outputField?.classList.add("st-output-folder-field", "st-setting-row-wide");
     const outputControls = el(outputField ?? outputChoice, "div", undefined, "st-output-folder-controls");
     outputControls.append(outputFolderInput);
     btn(
@@ -4493,7 +4493,7 @@ class MirrorsModal extends Modal {
       "Used for new sources and unbound transcripts. Existing sources keep their saved transcript folders.",
     );
     const defaultOutputField = defaultOutputInput.closest<HTMLElement>(".st-field");
-    defaultOutputField?.classList.add("st-default-output-field");
+    defaultOutputField?.classList.add("st-default-output-field", "st-setting-row-wide");
     const defaultOutputControls = el(defaultOutputField ?? output, "div", undefined, "st-default-output-controls");
     defaultOutputControls.append(defaultOutputInput);
     btn(defaultOutputControls, "Choose folder", () => {
@@ -4633,7 +4633,7 @@ class MirrorsModal extends Modal {
     el(storage, "h2", "Support files", "st-section-heading");
     const promptFolderInput = this.text(storage, "Prompt library folder", d.promptFolder, (value) => { d.promptFolder = value; }, "Vault folder for prompt Markdown notes.");
     const promptFolderField = promptFolderInput.closest<HTMLElement>(".st-field");
-    promptFolderField?.classList.add("st-support-folder-field");
+    promptFolderField?.classList.add("st-support-folder-field", "st-setting-row-wide");
     const promptFolderControls = el(promptFolderField ?? storage, "div", undefined, "st-support-folder-controls");
     promptFolderControls.append(promptFolderInput);
     btn(promptFolderControls, "Choose folder", () => {
@@ -4652,7 +4652,7 @@ class MirrorsModal extends Modal {
       "A normal folder path inside this vault. Obsidian Sync may not sync dot-prefixed folders; use an underscore name such as _supernote for synced support data.",
     );
     const supportFolderField = supportFolderInput.closest<HTMLElement>(".st-field");
-    supportFolderField?.classList.add("st-support-folder-field");
+    supportFolderField?.classList.add("st-support-folder-field", "st-setting-row-wide");
     const supportFolderControls = el(supportFolderField ?? storage, "div", undefined, "st-support-folder-controls");
     supportFolderControls.append(supportFolderInput);
     btn(supportFolderControls, "Choose folder", () => {
@@ -4682,7 +4682,7 @@ class MirrorsModal extends Modal {
     this.toggle(digest, "Create a daily digest", d.dailyDigest.enabled, (value) => { d.dailyDigest.enabled = value; }, "At the selected local hour, create a note for the previous day with local links and excerpts from transcripts changed that day. This does not use AI.");
     const digestFolder = this.text(digest, "Digest folder", d.dailyDigest.folder, (value) => { d.dailyDigest.folder = value; }, "Vault folder for daily notes.");
     const digestFolderField = digestFolder.closest<HTMLElement>(".st-field");
-    digestFolderField?.classList.add("st-daily-digest-folder-field");
+    digestFolderField?.classList.add("st-daily-digest-folder-field", "st-setting-row-wide");
     const digestFolderControls = el(digestFolderField ?? digest, "div", undefined, "st-output-folder-controls");
     digestFolderControls.append(digestFolder);
     btn(digestFolderControls, "Choose folder", () => {
@@ -4693,7 +4693,8 @@ class MirrorsModal extends Modal {
       this.screen = "output-folders";
       this.render();
     }, "st-button st-text-button");
-    this.number(digest, "Create at local hour", d.dailyDigest.hour, 0, 23, (value) => { d.dailyDigest.hour = value; });
+    const digestHour = this.number(digest, "Create at local hour", d.dailyDigest.hour, 0, 23, (value) => { d.dailyDigest.hour = value; });
+    digestHour.closest<HTMLElement>(".st-field")?.classList.add("st-digest-hour-field", "st-setting-row-wide");
     const digestStatus = this.c.dailyDigestStatus;
     if (digestStatus) {
       const status = el(digest, "p", digestStatus.issue ?? digestStatus.message, digestStatus.issue ? "st-error" : "st-caption");

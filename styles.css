@@ -913,56 +913,9 @@
   font-weight: 600;
   cursor: pointer;
 }
-.st-fullscreen-modal .st-run-options > .setting-item-control {
-  display: grid;
-  grid-template-columns: minmax(120px, 0.7fr) minmax(180px, 1.3fr);
-  align-items: center;
-  gap: 6px 16px;
-  margin: 12px 0 0;
-}
-.st-fullscreen-modal .st-run-options .setting-item-name {
-  color: var(--text-muted);
-  font-size: var(--font-ui-small);
-}
-.st-fullscreen-modal .st-run-options .setting-item-control select,
-.st-fullscreen-modal .st-run-options .setting-item-control input {
-  width: 100%;
-  min-width: 0;
-}
-.st-fullscreen-modal .st-run-options .setting-item-description {
-  grid-column: 2;
-  margin: 0;
-  color: var(--text-muted);
-  font-size: var(--font-ui-smaller);
-}
-.st-fullscreen-modal .st-run-options-prompt > .setting-item-control {
-  display: grid;
-  grid-template-columns: minmax(120px, 0.7fr) minmax(180px, 1.3fr);
-  align-items: center;
-  gap: 6px 16px;
-  margin: 12px 0 0;
-}
-.st-fullscreen-modal .st-run-options-prompt .setting-item-name {
-  color: var(--text-muted);
-  font-size: var(--font-ui-small);
-}
-.st-fullscreen-modal .st-run-options-prompt select {
-  width: 100%;
-  min-width: 0;
-}
 @media (max-width: 600px) {
-  .st-fullscreen-modal .st-run-options > .setting-item-control,
-  .st-fullscreen-modal .st-run-options-prompt > .setting-item-control {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .st-fullscreen-modal .st-run-options .setting-item-description {
-    grid-column: 1;
-  }
   .st-fullscreen-modal .st-run-options {
     font-size: var(--font-text-size, 16px);
-  }
-  .st-fullscreen-modal .st-run-options .setting-item-control > :is(select, input) {
-    min-height: 44px;
   }
   .st-fullscreen-modal.st-scoped-picker .st-footer .st-source-picker-footer {
     display: grid;
@@ -2949,18 +2902,6 @@
   }
 }
 @media (max-width: 600px) {
-  .st-fullscreen-modal .st-support-folder-controls {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .st-fullscreen-modal .st-support-folder-controls > button {
-    justify-self: start;
-  }
-  .st-fullscreen-modal .st-output-folder-controls {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .st-fullscreen-modal .st-output-folder-controls > button {
-    justify-self: start;
-  }
   .st-fullscreen-modal .st-header {
     grid-template-columns: 36px repeat(3, minmax(0, 1fr));
     grid-template-rows: auto auto;
@@ -3877,23 +3818,6 @@
 }
 .st-fullscreen-modal .st-page-preview-card.is-selected { border-color: var(--interactive-accent); }
 .st-fullscreen-modal .st-prompt-actions:empty { display: none; }
-.st-fullscreen-modal .st-run-options .setting-item-control,
-.st-fullscreen-modal .st-cleanup-prompt .setting-item-control {
-  text-align: start;
-}
-.st-fullscreen-modal .st-cleanup-prompt > .setting-item-control {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  align-items: center;
-  gap: 6px 18px;
-  padding-block: 8px;
-}
-.st-fullscreen-modal .st-cleanup-prompt select { width: 100%; min-width: 0; }
-@container (min-width: 520px) {
-  .st-fullscreen-modal .st-cleanup-prompt > .setting-item-control {
-    grid-template-columns: minmax(13rem, 1fr) minmax(16rem, 1.4fr);
-  }
-}
 .st-fullscreen-modal.st-desktop button.st-primary,
 .st-settings .st-native-settings-actions button.st-primary,
 .st-fullscreen-modal.st-workflow-screen .st-desktop-tabs button.st-desktop-tab.is-active {
@@ -4308,12 +4232,12 @@
 .st-fullscreen-modal .st-prompt-library label { font-weight: 400; }
 .st-fullscreen-modal .st-prompt-library .st-prompt-actions { align-items: center; }
 .st-fullscreen-modal .st-prompt-library-folder {
-  display: flex; align-items: baseline; gap: 10px; margin: 14px 0; padding: 10px 12px;
+  display: flex; align-items: baseline; gap: 10px; margin: 8px 0; padding: 8px 10px;
   border: 1px solid var(--background-modifier-border); border-radius: 10px;
 }
 .st-fullscreen-modal .st-prompt-library-folder-label { color: var(--text-muted); font-size: 12px; }
-.st-fullscreen-modal .st-prompt-library-folder code { color: var(--text-normal); font-size: 12px; }
-.st-fullscreen-modal .st-prompt-scope-tabs { display: flex; gap: 6px; flex-wrap: wrap; margin: 14px 0 10px; }
+.st-fullscreen-modal .st-prompt-library-folder code { color: var(--text-normal); font-size: 12px; overflow-wrap: anywhere; }
+.st-fullscreen-modal .st-prompt-scope-tabs { display: flex; gap: 6px; flex-wrap: wrap; margin: 10px 0 8px; }
 .st-fullscreen-modal .st-prompt-scope-tabs .is-active { color: var(--text-accent); border-color: var(--interactive-accent); }
 .st-fullscreen-modal .st-prompt-scope-tabs button[aria-selected="true"] {
   color: var(--text-normal); font-weight: 600;
@@ -4333,11 +4257,39 @@
 .st-fullscreen-modal .st-prompt-file-info small { overflow-wrap: anywhere; }
 .st-fullscreen-modal .st-prompt-file-actions { display: flex; gap: 6px; flex-wrap: wrap; }
 .st-fullscreen-modal .st-prompt-default-badge { color: var(--text-accent); font-size: 11px; }
-.st-fullscreen-modal .st-prompt-default-field { margin-top: 8px; }
-.st-fullscreen-modal .st-prompt-file-picker { display: grid; gap: 5px; min-width: 0; }
-.st-fullscreen-modal .st-prompt-file-search { justify-self: start; padding: 2px 6px; font-size: 11px; }
-.st-fullscreen-modal .st-prompt-file-status { display: block; min-height: 1.25em; color: var(--text-error); font-size: 11px; line-height: 1.25; }
-.st-fullscreen-modal .st-prompt-file-retry { justify-self: start; min-height: 30px; padding: 3px 8px; font-size: 11px; }
+.st-fullscreen-modal .st-prompt-default-field { margin-top: 6px; }
+.st-fullscreen-modal .st-prompt-file-field {
+  display: grid;
+  min-width: 0;
+  gap: 4px;
+  text-align: start;
+}
+.st-fullscreen-modal .st-prompt-file-label {
+  margin: 0;
+  color: var(--text-normal);
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 1.4;
+}
+.st-fullscreen-modal .st-prompt-file-picker { display: grid; gap: 4px; min-width: 0; container-type: inline-size; }
+.st-fullscreen-modal .st-prompt-file-controls {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.st-fullscreen-modal .st-prompt-file-controls > select { min-width: 0; width: 100%; }
+.st-fullscreen-modal .st-prompt-file-controls > button { width: auto; min-height: var(--st-control-height); padding-inline: 10px; }
+.st-fullscreen-modal .st-prompt-file-picker > input[type="search"] { min-width: 0; width: 100%; }
+.st-fullscreen-modal .st-prompt-file-status { margin: 0; color: var(--text-error); font-size: 12px; line-height: 1.35; }
+.st-fullscreen-modal .st-prompt-file-status:empty,
+.st-fullscreen-modal .st-prompt-file-picker > [hidden] { display: none !important; }
+.st-fullscreen-modal .st-prompt-file-retry { width: max-content; min-height: var(--st-control-height); padding-inline: 10px; }
+@container (max-width: 340px) {
+  .st-fullscreen-modal .st-prompt-file-controls { grid-template-columns: minmax(0, 1fr); }
+  .st-fullscreen-modal .st-prompt-file-controls > button { justify-self: start; }
+}
 .st-fullscreen-modal .st-source-prompts > summary { margin-bottom: 8px; }
 .st-fullscreen-modal .st-diagram-mode { gap: 12px; }
 .st-fullscreen-modal .st-diagram-mode select { min-width: min(100%, 240px); }
@@ -4384,20 +4336,32 @@
   font-family: var(--st-config-font);
   font-size: 14px;
 }
-.st-fullscreen-modal :is(.st-run-options, .st-run-options-prompt, .st-cleanup-prompt) > .setting-item-control {
+.st-fullscreen-modal .st-option-field {
   display: grid;
   grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
   align-items: center;
-  gap: 6px 24px;
+  gap: 4px 16px;
   margin: 0;
-  padding-block: 10px;
+  padding-block: 6px;
+  min-width: 0;
 }
-.st-fullscreen-modal :is(.st-run-options, .st-run-options-prompt, .st-cleanup-prompt) .setting-item-name {
+.st-fullscreen-modal .st-option-label {
   color: var(--text-normal);
   font-size: 14px;
   font-weight: 400;
 }
-.st-fullscreen-modal .st-run-options .setting-item-description { font-size: 12px; line-height: 1.5; }
+.st-fullscreen-modal .st-option-field > :is(select, input, .st-option-description) { grid-column: 2; }
+.st-fullscreen-modal .st-option-field > :is(select, input) { min-width: 0; width: 100%; }
+.st-fullscreen-modal .st-option-field-wide { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+.st-fullscreen-modal .st-option-field-wide > :is(select, input, .st-option-description) { grid-column: 1; }
+.st-fullscreen-modal .st-option-description { margin: 0; color: var(--text-muted); font-size: 12px; line-height: 1.4; }
+.st-fullscreen-modal .st-run-options .st-option-field + .st-option-field { border-top: 1px solid var(--background-modifier-border); }
+.st-fullscreen-modal .st-run-options-prompt,
+.st-fullscreen-modal .st-cleanup-prompt { min-width: 0; margin: 0; padding-block: 6px; }
+.st-fullscreen-modal .st-run-options .st-option-field-wide,
+.st-fullscreen-modal .st-run-options-prompt,
+.st-fullscreen-modal .st-cleanup-prompt { container-type: inline-size; }
+.st-fullscreen-modal .st-run-options .st-option-field-wide { grid-column: 1 / -1; }
 .st-fullscreen-modal .st-footer .st-actions { gap: 8px; }
 .theme-dark .st-fullscreen-modal :is(input, select, textarea) { color-scheme: dark; }
 .theme-light .st-fullscreen-modal :is(input, select, textarea) { color-scheme: light; }
@@ -4408,19 +4372,23 @@
   }
 }
 @container (max-width: 519px) {
-  .st-fullscreen-modal :is(.st-run-options, .st-run-options-prompt, .st-cleanup-prompt) > .setting-item-control {
+  .st-fullscreen-modal .st-option-field {
     grid-template-columns: minmax(0, 1fr);
   }
-  .st-fullscreen-modal .st-run-options .setting-item-description { grid-column: 1; }
+  .st-fullscreen-modal .st-option-field > :is(select, input, .st-option-description) { grid-column: 1; }
   .st-fullscreen-modal .st-settings-layout .st-settings-tabs { gap: 2px; padding: 3px; }
   .st-fullscreen-modal .st-settings-layout button.st-settings-tab { padding-inline: 2px; font-size: 12px; }
   .st-fullscreen-modal .st-form-layout .st-setting-label { min-height: 24px; }
+}
+@container (max-width: 360px) {
   .st-fullscreen-modal .st-configuration-card :is(.st-default-output-controls, .st-support-folder-controls, .st-output-folder-controls) {
     grid-template-columns: minmax(0, 1fr);
   }
-  .st-fullscreen-modal .st-configuration-card :is(.st-default-output-controls, .st-support-folder-controls, .st-output-folder-controls) > button {
-    justify-self: start;
-  }
+  .st-fullscreen-modal .st-configuration-card :is(.st-default-output-controls, .st-support-folder-controls, .st-output-folder-controls) > button { justify-self: start; }
+}
+.st-fullscreen-modal .st-form-layout .st-digest-hour-field .st-setting-control > input[type="number"] {
+  width: 6rem;
+  justify-self: start;
 }
 .st-fullscreen-modal:not(.st-desktop) {
   --st-control-height: 44px;

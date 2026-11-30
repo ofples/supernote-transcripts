@@ -123,7 +123,7 @@ try {
     await settings.getByRole("tab", { name: "Recognition" }).click();
     const recognitionPrompt = settings.getByRole("combobox", { name: "Recognition prompt note" });
     if (size.width === 400) {
-      const promptPicker = recognitionPrompt.locator("xpath=..");
+      const promptPicker = recognitionPrompt.locator('xpath=ancestor::*[contains(@class,"st-prompt-file-picker")][1]');
       await promptPicker.getByText("Prompt notes could not be loaded.", { exact: true }).waitFor();
       const retry = promptPicker.getByRole("button", { name: "Retry" });
       assert.equal(await retry.isVisible(), true, "failed Markdown listing did not expose Retry");
