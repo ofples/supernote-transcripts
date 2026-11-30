@@ -12,6 +12,8 @@ const HEADER = "<!-- nomad-transcripts-shared-v1 -->\n```json\n";
 const FOOTER = "\n```\n";
 const HASH = /^[a-f0-9]{64}$/;
 const MAX_LEASE_MS = 24 * 60 * 60 * 1_000;
+import { sourceFormat } from "./source-formats.mjs";
+
 export interface SharedIO {
   exists(path: string): Promise<boolean>;
   read(path: string): Promise<string>;
@@ -82,7 +84,7 @@ function normalRelative(value: string): string {
 }
 export async function notebookIdentity(ruleId: string, relativeNotePath: string): Promise<string> {
   const relative = normalRelative(relativeNotePath);
-  if (!ruleId || !/\.note$/i.test(relative)) throw new Error("Notebook identity needs a rule ID and relative .note path.");
+  if (!ruleId || !sourceFormat(relative)) throw new Error("Document identity needs a rule ID and a supported relative file path.");
   // Preserve case: case-folding could attach results to a distinct notebook.
   return sharedHash(JSON.stringify(["notebook-v1", ruleId, relative]));
 }

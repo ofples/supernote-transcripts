@@ -86,6 +86,18 @@ test("catalog round-trips portable notebook identity mappings", async () => {
   assert.deepEqual(parse([...f.files.values()][0]).notebookIds, input.notebookIds);
 });
 
+test("catalog preserves desktop document opt-in and keeps legacy definitions unchanged", async () => {
+  const f = fixture();
+  for (const [id,flag] of [["legacy",undefined],["include",true],["exclude",false]]) {
+    const value = {...portable(), ...(flag === undefined ? {} : {includeDocuments:flag})};
+    await f.catalog.save(id,id,value);
+    const mirror = await f.make().load(id);
+    assert.equal(mirror.includeDocuments,flag);
+    assert.equal(Object.hasOwn(mirror,"includeDocuments"),flag !== undefined);
+  }
+  await assert.rejects(f.catalog.save("bad","Bad",{...portable(),includeDocuments:"true"}),/invalid shared mirror selection/i);
+});
+
 test("catalog shares native category names and preserves inheritance versus Uncategorized", async () => {
   const f = fixture();
   for (const [id, category] of [["inherit", undefined], ["uncategorized", ""], ["named", "Study notes"]]) {

@@ -1,14 +1,17 @@
 import { sharedHash, SHARED_ROOT, type SharedIO } from "./shared";
-import type { PageDescriptor, NotebookState } from "./types";
+import type { PageDescriptor, NotebookState, PromptFileProvenance } from "./types";
+import { validPromptFileProvenance, validTranscriptDiagram } from "./prompt-diagram-contracts.mjs";
 
 const HASH=/^[a-f0-9]{64}$/;
 const HEADER="<!-- supernote-publication-v2 -->\n";
 type Inventory={id:string;fingerprint:string}[];
 type PublishedResult={id:string;fingerprint:string;textHash:string;recipe:string};
-type PresentationCleanup={updatedAt:string;inputHash:string;outputHash:string;model:string;quality:"careful";provider:"api"|"subscription";basePages:PageDescriptor[];stale?:boolean};
+type PresentationCleanup={updatedAt:string;inputHash:string;outputHash:string;model:string;quality:"careful";provider:"api"|"subscription";basePages:PageDescriptor[];stale?:boolean;promptFile?:PromptFileProvenance};
 type CleanedPage={fingerprint:string;baseText:string;text:string};
 export interface ReceiptPresentation { cleanedPages:Record<string,CleanedPage>; cleanup?:PresentationCleanup;
-  editedPages?:NotebookState["editedPages"]; editConflicts?:NotebookState["editConflicts"] }
+  editedPages?:NotebookState["editedPages"]; editConflicts?:NotebookState["editConflicts"];
+  /** Presentation-only diagram choices keyed by `${pageId}/${diagramId}`. */
+  diagramOverrides?:Record<string,import("./types").TranscriptDiagram> }
 export interface Receipt {
   version:2;
   notebookId:string;
@@ -48,9 +51,10 @@ function presentation(value:unknown, pages:Inventory):ReceiptPresentation {
   if(v.cleanup!==undefined){
   const c=v.cleanup;
   if(!c||typeof c!=="object"||Array.isArray(c))throw Error("Invalid document cleanup presentation.");
-  if(typeof c.updatedAt!=="string"||!Number.isFinite(Date.parse(c.updatedAt))||typeof c.inputHash!=="string"||!HASH.test(c.inputHash)||typeof c.outputHash!=="string"||!HASH.test(c.outputHash)||typeof c.model!=="string"||!c.model.trim()||c.model.length>200||/[\u0000-\u001f]/.test(c.model)||c.quality!=="careful"||!["api","subscription"].includes(c.provider)||!Array.isArray(c.basePages)||c.basePages.length>20000||(c.stale!==undefined&&typeof c.stale!=="boolean"))throw Error("Invalid document cleanup presentation.");
+  if(typeof c.updatedAt!=="string"||!Number.isFinite(Date.parse(c.updatedAt))||typeof c.inputHash!=="string"||!HASH.test(c.inputHash)||typeof c.outputHash!=="string"||!HASH.test(c.outputHash)||typeof c.model!=="string"||!c.model.trim()||c.model.length>200||/[\u0000-\u001f]/.test(c.model)||c.quality!=="careful"||!["api","subscription"].includes(c.provider)||!Array.isArray(c.basePages)||c.basePages.length>20000||(c.stale!==undefined&&typeof c.stale!=="boolean")||(c.promptFile!==undefined&&!validPromptFileProvenance(c.promptFile)))throw Error("Invalid document cleanup presentation.");
   const cleanup:PresentationCleanup={updatedAt:c.updatedAt,inputHash:c.inputHash,outputHash:c.outputHash,model:c.model,quality:"careful",provider:c.provider,basePages:cleanInventory(c.basePages)};
   if(c.stale!==undefined)cleanup.stale=c.stale;
+  if(c.promptFile!==undefined)cleanup.promptFile=c.promptFile;
   result.cleanup=cleanup;
   }
   for(const field of ["editedPages","editConflicts"] as const){
@@ -74,6 +78,19 @@ function presentation(value:unknown, pages:Inventory):ReceiptPresentation {
       }
     }
     result[field]=values;
+  }
+  if(v.diagramOverrides!==undefined){
+    const overrides=v.diagramOverrides;
+    if(!overrides||typeof overrides!=="object"||Array.isArray(overrides)||Object.keys(overrides).length>10000)
+      throw Error("Invalid diagram presentation overrides.");
+    const values:Record<string,import("./types").TranscriptDiagram>={};
+    for(const [key,value] of Object.entries(overrides) as [string,import("./types").TranscriptDiagram][]){
+      if(["__proto__","prototype","constructor"].includes(key)||!validTranscriptDiagram(value)||
+        key!==`${value.pageId}/${value.id}`||current.get(value.pageId)!==value.fingerprint)
+        throw Error("Invalid diagram presentation override.");
+      values[key]=value;
+    }
+    result.diagramOverrides=values;
   }
   return result;
 }

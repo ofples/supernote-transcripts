@@ -1,10 +1,11 @@
 import { validateDestination } from "./reconcile.mjs";
+import { validPromptBindings, validDiagramSettings } from "./prompt-diagram-contracts.mjs";
 
 const HEADER = "<!-- nomad-transcripts-preferences-v1 -->\n```json\n";
 const FOOTER = "\n```\n";
 const NAME = "global-preferences.md";
 const MAX_ANCESTORS = 256;
-const fields = ["profile", "cleanupPrompt", "showPageHeadings"];
+const fields = ["profile", "cleanupPrompt", "showPageHeadings", "promptFiles", "diagrams"];
 const profileFields = ["model", "endpoint", "prompt", "glossaries", "quality", "preserveFormatting", "formattingGuide"];
 
 const digest = value => typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
@@ -20,6 +21,8 @@ export function portablePreferences(value) {
   if (!value || typeof value !== "object" || !value.profile || typeof value.showPageHeadings !== "boolean")
     throw Error("Invalid shared preference record.");
   const p = value.profile;
+  if (value.promptFiles !== undefined && !validPromptBindings(value.promptFiles)) throw Error("Invalid shared prompt file bindings.");
+  if (value.diagrams !== undefined && !validDiagramSettings(value.diagrams)) throw Error("Invalid shared diagram settings.");
   if (!text(p.model, 300) || !text(p.prompt, 100_000) || !Array.isArray(p.glossaries) || p.glossaries.length > 100)
     throw Error("Invalid shared default transcription profile.");
   let endpoint;
@@ -38,6 +41,15 @@ export function portablePreferences(value) {
     throw Error("Invalid shared formatting cues.");
   if (value.cleanupPrompt !== undefined && (typeof value.cleanupPrompt !== "string" || value.cleanupPrompt.length > 20_000 || value.cleanupPrompt.includes("\0")))
     throw Error("Invalid shared cleanup instructions.");
+  const promptFiles = value.promptFiles === undefined ? undefined : Object.fromEntries(
+    Object.entries(value.promptFiles).sort(([a], [b]) => a.localeCompare(b)).map(([scope, ref]) =>
+      [scope, { path: ref.path, ...(ref.id === undefined ? {} : { id: ref.id }) }]),
+  );
+  const diagrams = value.diagrams === undefined ? undefined : {
+    mode: value.diagrams.mode,
+    ...(value.diagrams.preferGenerated === undefined ? {} : { preferGenerated: value.diagrams.preferGenerated }),
+    ...(value.diagrams.prompt === undefined ? {} : { prompt: { path: value.diagrams.prompt.path, ...(value.diagrams.prompt.id === undefined ? {} : { id: value.diagrams.prompt.id }) } }),
+  };
   return {
     profile: { model: p.model, endpoint: endpoint.href, prompt: p.prompt,
       glossaries, ...(p.quality === undefined ? {} : { quality: p.quality }),
@@ -45,6 +57,8 @@ export function portablePreferences(value) {
       ...(p.formattingGuide === undefined ? {} : { formattingGuide: p.formattingGuide }) },
     ...(value.cleanupPrompt === undefined ? {} : { cleanupPrompt: value.cleanupPrompt }),
     showPageHeadings: value.showPageHeadings,
+    ...(promptFiles === undefined ? {} : { promptFiles }),
+    ...(diagrams === undefined ? {} : { diagrams }),
   };
 }
 

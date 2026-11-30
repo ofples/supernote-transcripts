@@ -78,16 +78,29 @@ export async function executeSupportMove(io:StructureIO,journal:StorageMoveJourn
 /** Change only support paths; paid recognition recipes and per-page records remain intact. */
 export function remapSupportReferences(config:ConfigV1,store:Store,from:string,to:string):void {
   const map=(p:string)=>beneath(p,from)?to+p.slice(from.length):p;
+  const remapBindings=(bindings:ConfigV1["promptFiles"])=>bindings===undefined?undefined:Object.fromEntries(Object.entries(bindings).map(([scope,ref])=>[scope,{...ref,path:map(ref.path)}])) as ConfigV1["promptFiles"];
+  const remapDiagrams=(diagrams:ConfigV1["diagrams"])=>diagrams?.prompt?{...diagrams,prompt:{...diagrams.prompt,path:map(diagrams.prompt.path)}}:diagrams;
+  const oldPromptFolder=config.promptFolder;
+  const globalBindingChanged=config.promptFiles!==undefined&&Object.values(config.promptFiles).some(ref=>map(ref.path)!==ref.path);
+  const globalDiagramChanged=!!config.diagrams?.prompt&&map(config.diagrams.prompt.path)!==config.diagrams.prompt.path;
+  if(config.promptFiles!==undefined)config.promptFiles=remapBindings(config.promptFiles);
+  if(config.diagrams!==undefined)config.diagrams=remapDiagrams(config.diagrams);
+  if(globalBindingChanged||globalDiagramChanged)config.sharedPreferencesPending=true;
   for(const profile of config.profiles)profile.glossaries=profile.glossaries.map(map);
   for(const rule of config.rules){
     // Preserve exact causal baselines; publish relocated references as a normal edit.
-    if(rule.sharedBaseline?.profile?.glossaries.some(p=>map(p)!==p))rule.sharedPending=true;
+    const bindingChanged=rule.promptFiles!==undefined&&Object.values(rule.promptFiles).some(ref=>map(ref.path)!==ref.path);
+    const diagramChanged=!!rule.diagrams?.prompt&&map(rule.diagrams.prompt.path)!==rule.diagrams.prompt.path;
+    if(rule.promptFiles!==undefined)rule.promptFiles=remapBindings(rule.promptFiles);
+    if(rule.diagrams!==undefined)rule.diagrams=remapDiagrams(rule.diagrams);
+    if(rule.sharedBaseline?.profile?.glossaries.some(p=>map(p)!==p)||bindingChanged||diagramChanged)rule.sharedPending=true;
   }
   store.history=store.history.map(map);
   for(const state of Object.values(store.notebooks)){
     state.output=map(state.output);
     if(state.outputOverride)state.outputOverride=map(state.outputOverride);
   }
+  if(oldPromptFolder!==undefined)config.promptFolder=map(oldPromptFolder);
   config.supportFolder=to;
 }
 export { STORAGE_LOCATOR };

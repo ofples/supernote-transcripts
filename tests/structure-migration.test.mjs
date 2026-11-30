@@ -192,6 +192,18 @@ test("consolidation validates folder, profile, notebook selection and output pat
   await assert.rejects(migration.consolidateFolder(nestedRuleConfig, base.store, options), /nested|overlap|child/i);
 });
 
+test("consolidating a selected PDF into a desktop folder retains its opt-in and identity", async () => {
+  const { config, store, oldOne } = configAndStore();
+  const source = "C:/Vault/Inbox", pdf = `${source}/Selected.pdf`, note = `${source}/One.note`;
+  oldOne.source = pdf;
+  const result = await migration.consolidateFolder(config,store,{
+    source,ruleId:"desktop-folder",sharedId:"desktop-mirror",profileId:"general",notebooks:[pdf,note],allowed:[pdf],
+  });
+  assert.equal(result.rule.includeDocuments,true);
+  assert.equal(result.rule.notebookIds["Selected.pdf"],await notebookIdentityFor(oldOne,pdf));
+  assert.deepEqual(result.rule.exclude,["One.note"]);
+});
+
 
 test("changing shared identity clears the former mirror's causal baseline", async () => {
   const {config,store}=configAndStore();

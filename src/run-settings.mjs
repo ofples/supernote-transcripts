@@ -1,6 +1,7 @@
 import { resolveFormatting } from "./prompts.mjs";
 import { validateDestination } from "./reconcile.mjs";
 import { validPromptReference } from "./prompt-library.mjs";
+import { validPromptFileSnapshot } from "./prompt-diagram-contracts.mjs";
 
 /**
  * Copy the profile and resolve inherited settings before a scoped job is saved.
@@ -27,7 +28,8 @@ const referencePath = value => {
 /** @param {any} value @returns {value is import("./types").RecognitionRun} */
 export function validRecognitionRun(value) {
   if (!isRecord(value) || !isRecord(value.profile) ||
-      (value.prompt !== undefined && !validPromptReference(value.prompt))) return false;
+      (value.prompt !== undefined && !validPromptReference(value.prompt)) ||
+      (value.promptFile !== undefined && (!validPromptFileSnapshot(value.promptFile)||value.profile.prompt!==value.promptFile.text))) return false;
   const profile = value.profile;
   return bounded(profile.id, 200) && bounded(profile.name, 200) &&
     bounded(profile.model, 200) && bounded(profile.endpoint, 8000) &&

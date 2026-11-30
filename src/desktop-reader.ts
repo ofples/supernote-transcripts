@@ -32,6 +32,37 @@ export function normalizeDesktopSource(value: string): string {
 const revisionOf = (s: Stats) => `${s.mtimeMs}:${s.size}:${s.ctimeMs}:${s.ino}`;
 const MAX_BLOCK = 64 * 1024 * 1024;
 
+export async function desktopDocumentRevision(fs: DesktopReadFS, input: string): Promise<string> {
+  const stat = await fs.lstat(normalizeDesktopSource(input));
+  if (!stat.isFile()) throw new Error("Selected source is not a regular file.");
+  return revisionOf(stat);
+}
+
+export async function readDesktopDocument(fs: DesktopReadFS, input: string, maximumBytes: number) {
+  const path = normalizeDesktopSource(input);
+  const selected = await fs.lstat(path);
+  if (!selected.isFile()) throw new Error("Selected source is not a regular file.");
+  if (selected.size === 0 || selected.size > maximumBytes)
+    throw new Error(`Choose a non-empty document under ${Math.floor(maximumBytes / 1048576)} MB.`);
+  const handle = await fs.open(path, "r");
+  try {
+    const revision = revisionOf(selected);
+    if (revisionOf(await handle.stat()) !== revision) throw new Error("Source changed before reading.");
+    const bytes = new Uint8Array(selected.size);
+    let offset = 0;
+    while (offset < bytes.length) {
+      const { bytesRead } = await handle.read(bytes, offset, Math.min(1048576, bytes.length - offset), offset);
+      if (!bytesRead) throw new Error("Source ended before its expected size.");
+      offset += bytesRead;
+    }
+    if (revisionOf(await handle.stat()) !== revision || await desktopDocumentRevision(fs, path) !== revision)
+      throw new Error("Source changed while reading.");
+    return { bytes, revision };
+  } finally {
+    await handle.close();
+  }
+}
+
 /** Reads only the requested length-prefixed blocks. No notebook-sized buffer
  * or file handle survives a read operation; handles are always opened with r. */
 export class DesktopRangeFile implements ByteSource {
@@ -98,19 +129,20 @@ export class DesktopRangeFile implements ByteSource {
   }
 }
 
-export class DesktopReadOnlySource implements ReadOnlySource {
-  constructor(
-    private fs: DesktopReadFS = require("fs").promises,
-    private progress?: (stage: string, detail: string) => void,
-  ) {}
-
-  async list(folder: string, recursive: boolean, exclude: string[]) {
+export async function listDesktopDocuments(
+  fs: DesktopReadFS,
+  folder: string,
+  recursive: boolean,
+  exclude: string[],
+  matches: (path: string) => boolean,
+  unsupportedFileMessage = "Choose a supported file or a folder.",
+) {
     const root = normalizeDesktopSource(folder);
     const out: { path: string; size: number; mtime: number }[] = [];
-    const rootStat = await this.fs.lstat(root);
+    const rootStat = await fs.lstat(root);
     if (rootStat.isFile()) {
-      if (!root.toLowerCase().endsWith(".note"))
-        throw new Error("Selected source is not a notebook or folder.");
+      if (!matches(root))
+        throw new Error(unsupportedFileMessage);
       return excludedRelative(root.split("/").pop()!, exclude) ? [] :
         [{ path: root, size: rootStat.size, mtime: rootStat.mtimeMs }];
     }
@@ -118,30 +150,39 @@ export class DesktopReadOnlySource implements ReadOnlySource {
       throw new Error("Selected source has an unsupported filesystem type.");
     const walk = async (path: string, relative: string, depth: number) => {
       if (depth > 64) throw new Error("Source nesting exceeds the safe scan depth.");
-      for (const name of await this.fs.readdir(path)) {
+      for (const name of await fs.readdir(path)) {
         if (!name || /[/\\\u0000-\u001f]/.test(name) || name === "." || name === "..")
           throw new Error("Invalid source directory entry.");
         if (name.startsWith(".")) continue;
         const rel = relative ? relative + "/" + name : name;
         if (excludedRelative(rel, exclude)) continue;
         const next = path.replace(/\/+$/, "") + "/" + name;
-        const stat = await this.fs.lstat(next);
+        const stat = await fs.lstat(next);
         if (stat.isSymbolicLink()) continue;
         if (stat.isDirectory()) {
           if (recursive) await walk(next, rel, depth + 1);
-        } else if (stat.isFile() && name.toLowerCase().endsWith(".note")) {
+        } else if (stat.isFile() && matches(next)) {
           out.push({ path: next, size: stat.size, mtime: stat.mtimeMs });
         }
       }
     };
     await walk(root, "", 0);
     return out.sort((a, b) => a.path.localeCompare(b.path));
+}
+
+export class DesktopReadOnlySource implements ReadOnlySource {
+  constructor(
+    private fs: DesktopReadFS = require("fs").promises,
+    private progress?: (stage: string, detail: string) => void,
+  ) {}
+
+  list(folder: string, recursive: boolean, exclude: string[]) {
+    return listDesktopDocuments(this.fs, folder, recursive, exclude, path => /\.note$/i.test(path),
+      "Selected source is not a notebook or folder.");
   }
 
-  async revision(path: string) {
-    const stat = await this.fs.lstat(normalizeDesktopSource(path));
-    if (!stat.isFile()) throw new Error("Selected source is not a regular notebook.");
-    return revisionOf(stat);
+  revision(path: string) {
+    return desktopDocumentRevision(this.fs, path);
   }
 
   async open(path: string, options?: NotebookCheckOptions): Promise<OpenNotebook> {

@@ -1,6 +1,6 @@
 # Installation
 
-Supernote Transcripts is an Obsidian community plugin package with the ID `nomad-transcripts`. Install version 0.17.1 manually from the [GitHub prerelease](https://github.com/ofples/supernote-transcripts/releases/tag/v0.17.1).
+Supernote Transcripts is an Obsidian community plugin package with the ID `nomad-transcripts`. Install version 0.18.0 manually from the [GitHub prerelease](https://github.com/ofples/supernote-transcripts/releases/tag/v0.18.0).
 
 For the complete Nomad-to-desktop setup, including the roles of both Supernote Cloud Sync and Obsidian Sync, follow the [end-to-end workflow](workflow.md) first.
 
@@ -14,7 +14,7 @@ For the complete Nomad-to-desktop setup, including the roles of both Supernote C
 
 ## Install the prerelease ZIP
 
-Download `supernote-transcripts-0.17.1.zip` from the [GitHub v0.17.1 release](https://github.com/ofples/supernote-transcripts/releases/tag/v0.17.1) and extract it. The archive contains a `nomad-transcripts` folder with the three plugin runtime files plus its license and notices. Copy that folder into the active vault configuration's `plugins` directory.
+Download `supernote-transcripts-0.18.0.zip` from the [GitHub v0.18.0 release](https://github.com/ofples/supernote-transcripts/releases/tag/v0.18.0) and extract it. The archive contains a `nomad-transcripts` folder with the three plugin runtime files plus its license and notices. Copy that folder into the active vault configuration's `plugins` directory.
 
 - Desktop: `.obsidian/plugins/nomad-transcripts/`
 - Nomad: `.obsidian-supernote/plugins/nomad-transcripts/` after setting **Settings → Files and links → Override config folder** to `.obsidian-supernote` and restarting Obsidian.
@@ -69,7 +69,7 @@ The plugin reads its source files without intentionally editing them. The Supern
 
 Use a separate Obsidian configuration folder for each device, for example `.obsidian` on desktop and `.obsidian-supernote` on Nomad. Configure each installation to use its own profile/configuration folder, and install or update the plugin in that folder. The plugin keeps local source mounts and state slots under the active configuration folder; do not copy `data.json` or `state-a.json`/`state-b.json` between devices. Obsidian Sync settings can synchronize configuration data, so configure its profiles to keep the device-local settings and plugin files in their intended folders. This separation is managed by Obsidian’s vault and Sync configuration; the plugin does not filter arbitrary configuration-folder Sync. See [Obsidian Sync settings](https://obsidian.md/help/sync/settings) for profiles and configuration syncing.
 
-Generated transcript Markdown is saved in the selected vault folder, which defaults to `Supernote Transcripts/`. To make it available across devices, include that destination in Obsidian Sync. For shared cache and same-source coordination, include `_supernote/Shared Data/` and its Markdown files on both devices. The plugin also stores restore points, archives and glossaries under `_supernote/History/`, `_supernote/Archive/` and `_supernote/Glossaries/`; keep these folders synced if you rely on them across devices. Do not exclude or pause Obsidian Sync for these folders. This content is separate from Supernote's native Cloud Sync service and the desktop Supernote Cloud Sync plugin. Sync is delayed file transfer, not a lock service; duplicate work and publication conflicts are possible.
+Generated transcript Markdown is saved in the selected vault folder, which defaults to `Supernote Transcripts/`. To make it available across devices, include that destination in Obsidian Sync. For shared cache and same-source coordination, include `_supernote/Shared Data/` and its Markdown files on both devices. The plugin also stores restore points, archives and glossaries under `_supernote/History/`, `_supernote/Archive/` and `_supernote/Glossaries/`; keep these folders synced if you rely on them across devices. These vault files can sync. Plugin settings, queues, credentials, source paths and device state remain local to each configuration folder: do not copy `data.json` or state slots between devices. Obsidian Sync transfers files with delay and does not coordinate simultaneous work, so duplicate work and publication conflicts are possible.
 
 For multiple devices, create or choose the same **Shared mirror** identity for corresponding notebook sources, while selecting each device’s own local source path in its own configuration folder. The shared identity connects portable source settings and page records. It does not share local queues, progress, credentials, provider, account session, budget, automatic-run switch, pause state, or concurrency. Both devices need a version with shared-settings support; after Sync delivers changes, review any explicit conflict choices in Sources.
 

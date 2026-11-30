@@ -10,7 +10,7 @@ export interface DocumentSourceAdapter {
 export class DocumentSources implements ReadOnlySource {
   private readonly adapters: readonly DocumentSourceAdapter[];
 
-  constructor(adapters: DocumentSourceAdapter[]) {
+  constructor(adapters: DocumentSourceAdapter[], private readonly listDocuments?: ReadOnlySource["list"]) {
     if (!Array.isArray(adapters) || adapters.length === 0)
       throw new Error("At least one document source adapter is required.");
     const ids = new Set<string>();
@@ -38,6 +38,8 @@ export class DocumentSources implements ReadOnlySource {
   }
 
   async list(folder: string, recursive: boolean, exclude: string[]) {
+    if (this.listDocuments)
+      return (await this.listDocuments(folder, recursive, exclude)).filter(entry => this.supportsDocument(entry.path));
     const format = this.documentFormat(folder);
     if (format) {
       const adapter = this.byId(format);

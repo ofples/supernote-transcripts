@@ -83,6 +83,19 @@ test("desktop mode validates an absolute local notebook source", async () => {
   assert.deepEqual(f.calls.open, [desktopSource]);
 });
 
+test("PDF object references disambiguate identical page contents without weakening ordinal fallback", async () => {
+  const sourcePath = "C:/Reader/Forms.pdf";
+  for (const [firstId,secondId,shouldResolve] of [["pdf:2:0","pdf:3:0",true],["pdf:page:1","pdf:page:2",false]]) {
+    const descriptors = [{id:firstId,number:1,fingerprint:"same"},{id:secondId,number:2,fingerprint:"same"}];
+    const f = fixture({sourcePath,descriptors,extraState:{documentFormat:"pdf",publishedPages:descriptors}});
+    f.options.platform = "desktop";
+    const resolve = resolveNotePage({outputPath:output,pageId:secondId,displayNumber:2},f.options);
+    if (shouldResolve) assert.deepEqual(await resolve,{path:sourcePath,page:2,pageId:secondId});
+    else await assert.rejects(resolve,/ambiguous/);
+    assert.equal(f.opened.closeCount,1);
+  }
+});
+
 test("removed ids, duplicate ids, and duplicate content identities fail closed", async () => {
   for (const descriptors of [
     [{ id: "native:other", number: 1, fingerprint: "x" }],

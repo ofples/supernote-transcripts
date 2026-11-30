@@ -11,17 +11,20 @@ export interface MirrorReconciliation {
 const clone = (value: PortableMirror): PortableMirror => ({
   profile: { ...value.profile, glossaries: [...value.profile.glossaries] },
   output: value.output, recursive: value.recursive, exclude: [...value.exclude],
+  ...(value.includeDocuments === undefined ? {} : { includeDocuments: value.includeDocuments }),
   ...(value.notebookIds === undefined ? {} : { notebookIds: { ...value.notebookIds } }),
   ...(value.automaticCheck === undefined ? {} : { automaticCheck: value.automaticCheck }),
   ...(value.automaticCheckRecentPages === undefined ? {} : { automaticCheckRecentPages: value.automaticCheckRecentPages }),
   ...(value.digestCategoryName === undefined ? {} : { digestCategoryName: value.digestCategoryName }),
+  ...(value.promptFiles === undefined ? {} : { promptFiles: Object.fromEntries(Object.entries(value.promptFiles).map(([scope, ref]) => [scope, { ...ref }])) }),
+  ...(value.diagrams === undefined ? {} : { diagrams: { ...value.diagrams, ...(value.diagrams.prompt ? { prompt: { ...value.diagrams.prompt } } : {}) } }),
 });
 const canonical = (value: unknown): unknown => value && typeof value === "object" && !Array.isArray(value)
   ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([key, item]) => [key, canonical(item)]))
   : Array.isArray(value) ? value.map(canonical) : value;
 const equal = (a: unknown, b: unknown) => JSON.stringify(canonical(a)) === JSON.stringify(canonical(b));
 const fields = ["model", "endpoint", "prompt", "glossaries", "quality", "preserveFormatting", "formattingGuide"] as const;
-const checkFields = ["automaticCheck", "automaticCheckRecentPages", "notebookIds", "digestCategoryName"] as const;
+const checkFields = ["automaticCheck", "automaticCheckRecentPages", "notebookIds", "digestCategoryName", "promptFiles", "diagrams", "includeDocuments"] as const;
 /** Identity and display names belong to each device; only recipe and selection values reconcile. */
 export function portableMirrorEqual(a: PortableMirror, b: PortableMirror): boolean {
   return a.output === b.output && a.recursive === b.recursive && equal(a.exclude, b.exclude) &&

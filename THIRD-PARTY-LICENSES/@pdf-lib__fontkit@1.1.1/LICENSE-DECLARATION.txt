@@ -1,0 +1,21 @@
+Upstream package license declaration
+
+{
+  "name": "@pdf-lib/fontkit",
+  "version": "1.1.1",
+  "license": "MIT",
+  "author": "Andrew Dillon <andrew.dillon.j@gmail.com>",
+  "contributors": [
+    "Devon Govett <devongovett@gmail.com> (http://badassjs.com/)"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git://github.com/Hopding/fontkit.git"
+  }
+}
+
+The published package and inspected upstream source do not supply a separate
+license/copyright notice for this version. No copyright holder or year is
+invented here. The declaration above is copied from the package metadata.
+The full standard MIT license template is included as ../SPDX-MIT.txt;
+its placeholders are part of the SPDX template and are not an attribution.

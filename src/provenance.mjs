@@ -1,4 +1,5 @@
 import { validPromptReference } from "./prompt-library.mjs";
+import { validPromptFileProvenance, validTranscriptDiagram } from "./prompt-diagram-contracts.mjs";
 
 /** Readable provenance is optional for historical results; never invent dates. */
 export function validRecognition(value) {
@@ -7,12 +8,18 @@ export function validRecognition(value) {
     !/[\u0000-\u001f]/.test(value.model) && ["fast", "balanced", "careful"].includes(value.quality) &&
     typeof value.recognizedAt === "string" && Number.isFinite(Date.parse(value.recognizedAt)) &&
     [value.promptHash, value.glossaryHash].every(x => typeof x === "string" && /^[a-f0-9]{64}$/.test(x)) &&
-    (value.promptRevision === undefined || validPromptReference(value.promptRevision));
+    (value.promptRevision === undefined || validPromptReference(value.promptRevision)) &&
+    (value.promptFile === undefined || validPromptFileProvenance(value.promptFile)) &&
+    (value.diagrams === undefined || Array.isArray(value.diagrams) && value.diagrams.length <= 20 && value.diagrams.every(validTranscriptDiagram) && new Set(value.diagrams.map(item=>item.id)).size===value.diagrams.length) &&
+    (value.diagramExtractionVersion===undefined || value.diagramExtractionVersion===1) &&
+    (value.diagramIssue===undefined || typeof value.diagramIssue==="string" && value.diagramIssue.length<=4000);
 }
 export function recognitionFields(value) {
   if (!validRecognition(value)) throw Error("Invalid page recognition metadata.");
-  const { provider, model, quality, recognizedAt, promptHash, glossaryHash, promptRevision } = value;
-  return { provider, model, quality, recognizedAt, promptHash, glossaryHash, ...(promptRevision ? { promptRevision } : {}) };
+  const { provider, model, quality, recognizedAt, promptHash, glossaryHash, promptRevision, promptFile, diagrams, diagramExtractionVersion, diagramIssue } = value;
+  return { provider, model, quality, recognizedAt, promptHash, glossaryHash, ...(promptRevision ? { promptRevision } : {}),
+    ...(promptFile ? {promptFile} : {}), ...(diagrams ? {diagrams} : {}),
+    ...(diagramExtractionVersion?{diagramExtractionVersion}:{}),...(diagramIssue?{diagramIssue}:{}) };
 }
 /** Provisional OCR never enters the successful AI cache or pending-page decisions. */
 export function pageTextLayer(notebook, page) {

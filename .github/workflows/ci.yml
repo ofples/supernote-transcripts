@@ -31,3 +31,6 @@ jobs:
 
       - name: Build plugin
         run: npm run build
+
+      - name: Verify manual-install package
+        run: node scripts/package-release.mjs

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { configuredRecognitionScope, listConfiguredRecognition, listTranscriptionSelection, submitTranscriptionSelection } from "../src/source-selection.mjs";
+import { configuredRecognitionScope, listConfiguredRecognition, listTranscriptionSelection, planSourceRegistration, submitTranscriptionSelection } from "../src/source-selection.mjs";
 
 const folder = {
   id: "journal", enabled: true, source: "C:/Notes", recursive: true,
@@ -60,6 +60,42 @@ test("a second reader format can plan a one-time file without changing the selec
     notebook: () => undefined, localId: async source => source,
   });
   assert.deepEqual([entry.path, entry.output, entry.oneTime], [path, "Saved/Field.md", true]);
+});
+
+test("a mixed desktop folder keeps legacy notebook filenames and gives PDFs and images distinct transcripts", async () => {
+  const paths = ["C:/Notes/Field.note","C:/Notes/Field.PDF","C:/Notes/Field.jpeg"];
+  const cfg = {rules:[folder], profiles:[{id:"general"}]};
+  const selection = {path:folder.source,kind:"folder"};
+  const ports = {
+    platform:"desktop",config:()=>cfg,defaultOutput:"Saved",
+    reader:{
+      documentFormat:path=>/\.note$/i.test(path) ? "supernote" : /\.pdf$/i.test(path) ? "pdf" : "image",
+      supportsDocument:path=>paths.includes(path), async list(){return paths.map(file);},
+    },
+    notebook:()=>undefined,localId:async source=>source,
+  };
+  const legacy = await listTranscriptionSelection(selection,{},ports);
+  assert.deepEqual(legacy.map(entry=>entry.path),[paths[0]]);
+  const [oneTime] = await listTranscriptionSelection({path:paths[1],kind:"file"},{},ports);
+  assert.equal(oneTime.oneTime,true);
+  assert.equal(oneTime.documentFormat,"pdf");
+  cfg.rules = [{...folder,includeDocuments:true}];
+  const entries = await listTranscriptionSelection(selection,{},ports);
+  assert.deepEqual(entries.map(entry=>[entry.output,entry.documentFormat]),[
+    ["Transcripts/Field.md",undefined],["Transcripts/Field.PDF.md","pdf"],["Transcripts/Field.jpeg.md","image"],
+  ]);
+});
+
+test("new desktop folder rules opt in and a PDF under a legacy folder can be registered separately", () => {
+  const cfg = {rules:[folder], profiles:[{id:"general"}]};
+  const prepare = (path,kind,platform) => planSourceRegistration({path,kind},cfg,platform,"Saved",()=>"new-rule");
+  const desktop = prepare("C:/New","folder","desktop");
+  assert.equal(desktop.rule.includeDocuments,true);
+  const pdf = prepare("C:/Notes/Field.pdf","file","desktop");
+  assert.equal(pdf.status,"added");
+  assert.equal(pdf.rule.includeDocuments,undefined);
+  const android = prepare("/storage/emulated/0/Note/New","folder","nomad");
+  assert.equal(android.rule.includeDocuments,undefined);
 });
 
 test("a host-independent scoped request gives the queue a resolved run without mutating defaults", async () => {

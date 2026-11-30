@@ -1,0 +1,18 @@
+Upstream package license declaration
+
+{
+  "name": "fast-bmp",
+  "version": "4.0.1",
+  "license": "MIT",
+  "author": "Daniel Kostro",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/image-js/fast-bmp.git"
+  }
+}
+
+The published package and inspected upstream source do not supply a separate
+license/copyright notice for this version. No copyright holder or year is
+invented here. The declaration above is copied from the package metadata.
+The full standard MIT license template is included as ../SPDX-MIT.txt;
+its placeholders are part of the SPDX template and are not an attribution.

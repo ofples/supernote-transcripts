@@ -5,6 +5,9 @@ import { sharedHash } from "./shared";
 import { validRecognition } from "./provenance.mjs";
 import { validPromptReference } from "./prompt-library.mjs";
 import { validRecognitionRun } from "./run-settings.mjs";
+import { validPromptFileSnapshot, validPromptFileProvenance, validTranscriptDiagram } from "./prompt-diagram-contracts.mjs";
+import { isDiagramJob } from "./diagrams";
+import { DAILY_DIGEST_MAX_EXCERPT, DAILY_DIGEST_SNAPSHOT_DAYS } from "./daily-digest";
 
 export interface StateSnapshot { generation: number; store: Store; checksum?: string }
 const record = (v: any): v is Record<string, any> => !!v && typeof v === "object" && !Array.isArray(v);
@@ -40,12 +43,12 @@ function cleanup(value: any): boolean {
   return record(value) && date(value.updatedAt) && hash(value.inputHash) && hash(value.outputHash) &&
     boundedText(value.model, 200) && value.quality === "careful" && ["api", "subscription"].includes(value.provider) &&
     descriptors(value.basePages) && value.basePages.length <= 20000 && optional(value.stale, x => typeof x === "boolean") &&
-    optional(value.promptRevision, validPromptReference);
+    optional(value.promptRevision, validPromptReference) && optional(value.promptFile,validPromptFileProvenance);
 }
 function notebook(v: any, source: string): boolean {
   if (!record(v) || v.source !== source || !path(source, true) ||
       (v.documentFormat===undefined ? !/\.note$/i.test(source)
-        : !v.oneTime || /\.note$/i.test(source) || typeof v.documentFormat!=="string" ||
+        : /\.note$/i.test(source) || typeof v.documentFormat!=="string" ||
           !/^[a-z0-9][a-z0-9-]{0,79}$/.test(v.documentFormat) || v.documentFormat==="supernote") ||
       !nonempty(v.id) || !nonempty(v.ruleId) || !path(v.output) || !/\.md$/i.test(v.output) ||
       !text(v.revision) || !strings(v.order) || !descriptors(v.desired) || !record(v.pages) ||
@@ -60,6 +63,9 @@ function notebook(v: any, source: string): boolean {
       !optional(v.oneTime, value => record(value) && boundedText(value.profileId, 200) && /^one-time:[a-f0-9]{64}$/.test(v.ruleId)) ||
       !["error", "historyRevision", "legacyPageFailure"].every(key => optional(v[key], text)) ||
       !optional(v.lastSaved, date) || !optional(v.lastAutomaticCheck, date) || !optional(v.lastFullCheck, date) ||
+      !optional(v.digestPublications, days => record(days) && Object.keys(days).length <= DAILY_DIGEST_SNAPSHOT_DAYS &&
+        Object.entries(days).every(([day, entry]) => /^\d{4}-\d{2}-\d{2}$/.test(day) && record(entry) &&
+          date(entry.changedAt) && hash(entry.contentHash) && text(entry.excerpt) && entry.excerpt.length <= DAILY_DIGEST_MAX_EXCERPT)) ||
       !optional(v.lastFullCheckRevision, text) || !optional(v.lastCheckMode, x => ["new", "recent", "all"].includes(x)) ||
       !optional(v.lastAutomaticPolicy, text) ||
       !optional(v.publishedHash, hash) || !optional(v.publishedPages, descriptors) ||
@@ -72,9 +78,11 @@ function notebook(v: any, source: string): boolean {
       !optional(v.pageAttempts, attempts => record(attempts) && Object.values(attempts).every((p: any) =>
         record(p) && nonempty(p.fingerprint) && integer(p.count))) ||
       !optional(v.retryRun, validRecognitionRun) ||
+      !optional(v.promptRun, validRecognitionRun) ||
       !optional(v.executionIssue, issue => record(issue) && ["source", "batch"].includes(issue.scope) &&
         nonempty(issue.reason) && optional(issue.recipe, nonempty) && optional(issue.code, nonempty))) return false;
   if (!optional(v.deviceOcr, pages => keyedPageText(pages, v.desired, false)) ||
+      !optional(v.diagramOverrides,diagrams=>record(diagrams)&&Object.entries(diagrams).every(([key,item]:[string,any])=>validTranscriptDiagram(item)&&key===`${item.pageId}/${item.id}`&&v.desired.some((page:any)=>page.id===item.pageId&&page.fingerprint===item.fingerprint))) ||
       !optional(v.cleanedPages, pages => keyedPageText(pages, v.desired, true)) ||
       !optional(v.cleanup, cleanup)) return false;
   if (!optional(v.publishedText, value => text(value) && value.length <= 16 * 1024 * 1024) ||
@@ -94,6 +102,8 @@ export function validateStateSnapshot(value: unknown): StateSnapshot {
   if (!record(v) || !safeKeys(v) || !integer(v.generation) || !optional(v.checksum, hash) || !record(v.store) || v.store.version !== 1 ||
       !record(v.store.notebooks) || !Array.isArray(v.store.queue) || !Array.isArray(v.store.history) ||
       !optional(v.store.lastChecked, date) || !v.store.history.every((p: any) => path(p) && /\.md$/i.test(p)) ||
+      !optional(v.store.diagramJobs,jobs=>record(jobs)&&Object.entries(jobs).every(([id,job]:[string,any])=>hash(id)&&job.id===id&&isDiagramJob(job)&&optional((job as any).prompt,validPromptFileSnapshot))) ||
+      !optional(v.store.promptSnapshots,snapshots=>record(snapshots)&&Object.entries(snapshots).every(([id,snapshot]:[string,any])=>hash(id)&&snapshot.hash===id&&validPromptFileSnapshot(snapshot))) ||
       !optional(v.store.sourceIssues, issues => record(issues) && Object.entries(issues).every(([id, issue]) =>
         nonempty(id) && record(issue) && path(issue.source, true) && boundedText(issue.reason, 4000) && date(issue.observedAt))) ||
       !Object.entries(v.store.notebooks).every(([source, n]) => notebook(n, source))) throw Error("Invalid notebook state snapshot.");

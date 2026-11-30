@@ -11,8 +11,8 @@ await build({stdin:{contents:`export * from './src/publication'; export * from '
     build.onResolve({filter:/^obsidian$/},()=>({path:`${directory}tests/mock-obsidian.mjs`}));
     build.onResolve({filter:/^\.\/reader$/},args=>args.importer.endsWith("runtime.ts")?({path:`${directory}tests/mock-reader.mjs`}):undefined);
     build.onResolve({filter:/^\.\/ui$/},()=>({path:`${directory}tests/mock-ui.mjs`}));
-    build.onResolve({filter:/^\.\/desktop-reader$/},()=>({path:"desktop-reader",namespace:"mock-desktop-reader"}));
-    build.onLoad({filter:/.*/,namespace:"mock-desktop-reader"},()=>({contents:"export class DesktopReadOnlySource {}"}));
+    build.onResolve({filter:/^\.\/pdf-reader$/},()=>({path:"fixture-pdf-reader",external:true}));
+    build.onResolve({filter:/^\.\/desktop-reader$/},()=>({path:`${directory}tests/mock-reader.mjs`}));
   }}]});
 const {PublicationReceipts,canAdvancePublication,canAdoptPublication,SharedNotebookCache,notebookIdentity,sharedHash,Runtime,buildMarkdown}=
   await import("../test-artifacts/publication-test.mjs");
@@ -173,6 +173,21 @@ test("receipt metadata tampering provides no ownership evidence and cannot overw
   assert.equal(await book.find(id,"words"),undefined);
   await assert.rejects(book.save(id,"words",[p1]),/damaged/);
   assert.equal(io.files.get(path).includes("tampered"),true);
+});
+test("shared publication receipts roundtrip fingerprint-bound diagram presentation overrides",async()=>{
+  const io=memoryIO(),book=new PublicationReceipts(io),id=await sharedKey();
+  const publishedPage={...p1,fingerprint:"e".repeat(64)};
+  const diagram={id:"fig_1",pageId:p1.id,fingerprint:publishedPage.fingerprint,bounds:[0.1,0.2,0.4,0.5],
+    originalPath:"Attachments/diagrams/original.png",generatedPath:"Attachments/diagrams/generated.webp",selected:"generated",jobId:"a".repeat(64)};
+  const presentation={cleanedPages:{},cleanup:{updatedAt:"2026-11-20T12:00:00.000Z",inputHash:"b".repeat(64),outputHash:"c".repeat(64),model:"cleanup-model",quality:"careful",provider:"api",basePages:[publishedPage],promptFile:{path:"_supernote/Prompts/Built-in cleanup.md",hash:"d".repeat(64)}},diagramOverrides:{[`${p1.id}/${diagram.id}`]:diagram}};
+  await book.save(id,"published markdown",[publishedPage],undefined,presentation);
+  const stored=await book.find(id,"published markdown");
+  assert.deepEqual(stored.presentation.diagramOverrides[`${p1.id}/${diagram.id}`],diagram);
+  assert.deepEqual(stored.presentation.cleanup.promptFile,presentation.cleanup.promptFile);
+  const path=[...io.files.keys()][0],raw=io.files.get(path),tampered=JSON.parse(raw.slice(raw.indexOf("\n")+1));
+  tampered.presentation.diagramOverrides[`${p1.id}/${diagram.id}`].fingerprint="f2";
+  io.files.set(path,"<!-- supernote-publication-v2 -->\n"+JSON.stringify(tampered)+"\n");
+  assert.equal(await book.find(id,"published markdown"),undefined);
 });
 test("received output waits for its finished page results, while unrecognized pages permit new work",async()=>{
   const io=memoryIO(),book=new PublicationReceipts(io),id=await sharedKey(),recipe=await sharedHash("recipe");

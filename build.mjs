@@ -1,4 +1,5 @@
 import { build } from "esbuild";
+import { pdfWorkerPlugin } from "./build-support/pdf-worker-plugin.mjs";
 await build({
   entryPoints: ["src/main.ts"],
   bundle: true,
@@ -10,4 +11,5 @@ await build({
   loader: { ".txt": "text" },
   minify: true,
   treeShaking: true,
+  plugins: [await pdfWorkerPlugin()],
 });

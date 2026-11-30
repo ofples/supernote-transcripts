@@ -46,6 +46,16 @@ export const editorInfoField = undefined;
 export const editorLivePreviewField = undefined;
 export const Platform = { get isAndroidApp(){return globalThis.__desktop!==true;} };
 export class Notice {}
+export function parseYaml(text) {
+  const result={};
+  for(const line of text.split(/\r?\n/)){
+    const match=/^([a-zA-Z_][a-zA-Z0-9_]*):\s*(.*?)\s*$/.exec(line);
+    if(!match)continue;
+    let value=match[2];try{value=JSON.parse(value);}catch{}
+    result[match[1]]=value;
+  }
+  return result;
+}
 export async function requestUrl(request) {
   if (request.url.endsWith("/input_tokens"))
     return globalThis.__tokenCount

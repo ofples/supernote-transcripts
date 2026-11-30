@@ -1,7 +1,8 @@
 import { normalizeBrowserPath } from "./browser.mjs";
-import { excluded, mirrorPath, ruleFor, validateDestination, validateSource } from "./reconcile.mjs";
+import { excluded, matchesRuleSource, mirrorPath, ruleFor, validateDestination, validateSource } from "./reconcile.mjs";
 import { resolvePromptVersion } from "./prompt-library.mjs";
 import { snapshotRecognitionProfile, validRecognitionRun } from "./run-settings.mjs";
+import { sourceFormat, transcriptFilename } from "./source-formats.mjs";
 
 /** @typedef {import("./types").FolderRule} FolderRule */
 /** @typedef {{rule: FolderRule, file?: string}} ConfiguredSourceScope */
@@ -13,6 +14,7 @@ import { snapshotRecognitionProfile, validRecognitionRun } from "./run-settings.
  *   notebook: (path: string) => import("./types").NotebookState | undefined,
  *   defaultOutput: string,
  *   localId: (path: string) => Promise<string>,
+ *   resolvePromptFile?: (path: string, ref?: import("./prompt-files").PromptFileRef) => Promise<import("./types").PromptFileSnapshot | undefined>,
  * }} SelectionPorts
  */
 
@@ -26,8 +28,9 @@ import { snapshotRecognitionProfile, validRecognitionRun } from "./run-settings.
  */
 export function planSourceRegistration(selection, config, platform, defaultOutput, newId) {
   const source = validateSource(selection.path, platform);
-  const kind = /\.note$/i.test(source) ? "file" : "folder";
-  if (selection.kind !== kind) throw Error("Choose a .note notebook or a folder.");
+  const kind = selection.kind;
+  if ((kind !== "file" && kind !== "folder") || (kind === "file" && !sourceFormat(source, platform)))
+    throw Error("Choose a supported file or a folder.");
   const sourceKey = normalizeBrowserPath(source);
   const exact = config.rules.find(rule => {
     try { return normalizeBrowserPath(rule.source) === sourceKey; }
@@ -42,6 +45,7 @@ export function planSourceRegistration(selection, config, platform, defaultOutpu
   return { status: "added", rule: {
     id: newId(), enabled: true, source, output: validateDestination(config.defaultOutput ?? defaultOutput),
     recursive: kind === "folder", exclude: [], profileId: profile.id, autoRecognize: false,
+    ...(platform === "desktop" && kind === "folder" ? { includeDocuments: true } : {}),
   } };
 }
 
@@ -50,9 +54,10 @@ export function planSourceRegistration(selection, config, platform, defaultOutpu
  * @param {FolderRule | undefined} rule
  */
 export function sourceIncluded(source, rule) {
-  if (!rule || excluded(source, rule.source, rule.exclude)) return false;
+  if (!rule || !matchesRuleSource(source, rule) ||
+      excluded(source, rule.source, rule.exclude)) return false;
   const relative = source.slice(rule.source.length + 1);
-  return rule.recursive || rule.source.endsWith(".note") || !relative.includes("/");
+  return rule.recursive || source === rule.source || !relative.includes("/");
 }
 
 /**
@@ -68,7 +73,7 @@ export function configuredRecognitionScope(target, rules, platform) {
   if (exact === folder) throw Error("Choose exactly one notebook or source folder.");
   if (exact) {
     const file = validateSource(target.source, platform);
-    if (!/\.note$/i.test(file)) throw Error("Choose one .note notebook for Recognize now.");
+    if (!sourceFormat(file, platform)) throw Error("Choose a supported file for Recognize now.");
     const rule = ruleFor(file, rules);
     if (!rule || !sourceIncluded(file, rule))
       throw Error("This notebook is excluded from the current source selection.");
@@ -83,7 +88,7 @@ export function configuredRecognitionScope(target, rules, platform) {
  * Inventory the selected scope through the host's read-only reader.
  * Recheck source ownership against current settings after the async listing.
  * @param {ConfiguredSourceScope} scope
- * @param {Pick<import("./types").ReadOnlySource, "list">} reader
+ * @param {Pick<import("./types").ReadOnlySource, "list" | "documentFormat">} reader
  * @param {() => FolderRule[]} currentRules
  * @param {(path: string) => string | undefined} outputOverride
  * @returns {Promise<import("./types").SourceEntry[]>}
@@ -94,7 +99,8 @@ export async function listConfiguredRecognition(scope, reader, currentRules, out
     : await reader.list(rule.source, rule.recursive, rule.exclude);
   const rules = currentRules();
   return listed.flatMap(item => {
-    if (!/\.note$/i.test(item.path) || (file && item.path !== file)) return [];
+    const documentFormat = reader.documentFormat?.(item.path) ?? (/\.note$/i.test(item.path) ? "supernote" : undefined);
+    if (!documentFormat || (file && item.path !== file)) return [];
     const owner = ruleFor(item.path, rules);
     if (owner?.id !== rule.id || !sourceIncluded(item.path, owner)) return [];
     return [{
@@ -103,13 +109,14 @@ export async function listConfiguredRecognition(scope, reader, currentRules, out
       ruleId: owner.id,
       profileId: owner.profileId,
       output: outputOverride(item.path) ?? mirrorPath(item.path, owner),
+      ...(documentFormat !== "supernote" ? { documentFormat } : {}),
     }];
   });
 }
 
 /** @param {string} source @param {FolderRule[]} rules */
 export function hasConfiguredScope(source, rules) {
-  return rules.some(rule => source === rule.source || source.startsWith(rule.source.replace(/\/+$/, "") + "/"));
+  return rules.some(rule => matchesRuleSource(source, rule));
 }
 
 /**
@@ -123,8 +130,8 @@ export async function listTranscriptionSelection(selection, options, ports) {
   const path = validateSource(selection.path, ports.platform);
   const isDocument = value => ports.reader.supportsDocument?.(value) ?? /\.note$/i.test(value);
   const file = selection.kind === "file";
-  if ((!file && selection.kind !== "folder") || file !== isDocument(path))
-    throw Error("Choose a supported notebook or a folder.");
+  if ((!file && selection.kind !== "folder") || (file && !isDocument(path)))
+    throw Error("Choose a supported file or a folder.");
   const config = ports.config();
   const rulesAtStart = JSON.stringify(config.rules);
   const checkRules = () => {
@@ -144,11 +151,11 @@ export async function listTranscriptionSelection(selection, options, ports) {
     const relative = file ? source.split("/").pop() : source.slice(path.length + 1);
     if (!recursive && relative.includes("/")) continue;
     const owner = ruleFor(source, config.rules);
+    if (!file && scope && !owner && !matchesRuleSource(source, scope)) continue;
     if (owner ? !sourceIncluded(source, owner) : hasConfiguredScope(source, config.rules)) continue;
     const documentFormat = ports.reader.documentFormat?.(source);
-    if (owner && documentFormat && documentFormat !== "supernote") continue;
     const saved = ports.notebook(source);
-    const unboundOutput = `${options.output ?? config.defaultOutput ?? ports.defaultOutput}/${relative.replace(/\.[^/.]+$/, "")}.md`;
+    const unboundOutput = `${options.output ?? config.defaultOutput ?? ports.defaultOutput}/${transcriptFilename(relative, documentFormat)}`;
     const output = owner ? saved?.outputOverride ?? mirrorPath(source, owner)
       : saved && (saved.publishedHash || options.output === undefined) ? saved.output : unboundOutput;
     validateDestination(output);
@@ -191,10 +198,14 @@ export async function submitTranscriptionSelection(selection, options, ports) {
       throw Error("Choose a transcript folder outside the plugin's support data.");
     const savedRun = ports.savedRun?.(entry.path);
     if (savedRun) entry.run = savedRun;
-    else if (options.profileId !== undefined || prompt) {
+    else {
+      if(options.promptFile && !ports.resolvePromptFile) throw Error("File prompts are unavailable in this host.");
+      const promptFile = options.promptFile || !prompt ? await ports.resolvePromptFile?.(entry.path,options.promptFile) : undefined;
+      if(options.profileId === undefined && !prompt && !promptFile) continue;
       const profile = snapshotRecognitionProfile(config.profiles, options.profileId ?? entry.profileId);
-      if (prompt) profile.prompt = prompt.text;
-      const run = { profile, ...(prompt ? { prompt: { id: prompt.id, revision: prompt.revision } } : {}) };
+      if (promptFile) profile.prompt = promptFile.text;
+      else if (prompt) profile.prompt = prompt.text;
+      const run = { profile, ...(prompt ? { prompt: { id: prompt.id, revision: prompt.revision } } : {}), ...(promptFile?{promptFile}:{}) };
       if (!validRecognitionRun(run))
         throw Error("The selected run profile cannot be saved safely. Review its model, endpoint, instructions and references.");
       entry.run = run;

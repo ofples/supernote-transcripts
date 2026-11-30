@@ -3,6 +3,10 @@ import { SHARED_ROOT, sharedHash } from "./shared";
 import type { SharedIO } from "./shared";
 import { validateDestination } from "./reconcile.mjs";
 import { validateDigestCategoryName } from "./digest-preferences";
+import { sourceFormat } from "./source-formats.mjs";
+import { validPromptBindings, validDiagramSettings } from "./prompt-diagram-contracts.mjs";
+import type { PromptFileKind, PromptFileRef } from "./prompt-files";
+import type { DiagramSettings } from "./types";
 
 const HEADER = "<!-- nomad-transcripts-mirror-v1 -->\n```json\n";
 const FOOTER = "\n```\n";
@@ -10,6 +14,7 @@ export interface PortableMirror {
   profile: Profile;
   output: string;
   recursive: boolean;
+  includeDocuments?: boolean;
   exclude: string[];
   /** Retained cache/publication identities when notebook sources join a folder. */
   notebookIds?: Record<string, string>;
@@ -19,6 +24,10 @@ export interface PortableMirror {
   automaticCheckRecentPages?: number;
   /** Native category name is portable; device-local native row IDs are not. */
   digestCategoryName?: string;
+  /** Portable vault note bindings; profile recipe text remains independent. */
+  promptFiles?: Partial<Record<PromptFileKind, PromptFileRef>>;
+  /** Source-specific diagram behavior and optional prompt note. */
+  diagrams?: DiagramSettings;
 }
 export interface SharedMirror extends PortableMirror {
   id: string;
@@ -37,6 +46,8 @@ function text(value: unknown, max: number): value is string {
 function portable(input: PortableMirror): PortableMirror {
   if (!input || !input.profile) throw new Error("A shared mirror requires a profile.");
   const digestCategoryName = validateDigestCategoryName(input.digestCategoryName);
+  if (input.promptFiles !== undefined && !validPromptBindings(input.promptFiles)) throw Error("Invalid shared prompt file bindings.");
+  if (input.diagrams !== undefined && !validDiagramSettings(input.diagrams)) throw Error("Invalid shared diagram settings.");
   const p = input.profile;
   if (!identity(p.id) || !text(p.name, 300) || !text(p.model, 300) || !text(p.prompt, 100_000))
     throw new Error("Invalid shared transcription profile.");
@@ -45,7 +56,8 @@ function portable(input: PortableMirror): PortableMirror {
   if (!/^(http:|https:)$/.test(endpoint.protocol) || endpoint.username || endpoint.password || endpoint.search || endpoint.hash)
     throw new Error("Shared provider endpoints cannot include credentials, queries or fragments.");
   validateDestination(input.output);
-  if (typeof input.recursive !== "boolean" || !Array.isArray(input.exclude) || input.exclude.length > 20_000 ||
+  if (typeof input.recursive !== "boolean" || (input.includeDocuments !== undefined && typeof input.includeDocuments !== "boolean") ||
+      !Array.isArray(input.exclude) || input.exclude.length > 20_000 ||
       !Array.isArray(p.glossaries) || p.glossaries.length > 100)
     throw new Error("Invalid shared mirror selection.");
   const glossaries = p.glossaries.map((path) => {
@@ -74,7 +86,7 @@ function portable(input: PortableMirror): PortableMirror {
     for (const [relative, id] of Object.entries(input.notebookIds).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) {
       if (!relative || relative.startsWith("/") || /^[a-z]:/i.test(relative) || /[\\\u0000-\u001f]/.test(relative) ||
         relative.split("/").some(part => !part || part === "." || part === ".." || ["__proto__", "prototype", "constructor"].includes(part)) ||
-        !/\.note$/i.test(relative) || typeof id !== "string" || !/^[a-f0-9]{64}$/.test(id))
+        !sourceFormat(relative) || typeof id !== "string" || !/^[a-f0-9]{64}$/.test(id))
         throw Error("Invalid retained notebook identity.");
       notebookIds[relative] = id;
     }
@@ -92,14 +104,26 @@ function portable(input: PortableMirror): PortableMirror {
   if (input.automaticCheckRecentPages !== undefined &&
       (!Number.isInteger(input.automaticCheckRecentPages) || input.automaticCheckRecentPages < 1 || input.automaticCheckRecentPages > 100))
     throw new Error("Invalid shared recent page limit.");
+  const promptFiles = input.promptFiles === undefined ? undefined : Object.fromEntries(
+    Object.entries(input.promptFiles).sort(([a], [b]) => a.localeCompare(b)).map(([scope, ref]) =>
+      [scope, { path: ref.path, ...(ref.id === undefined ? {} : { id: ref.id }) }]),
+  );
+  const diagrams = input.diagrams === undefined ? undefined : {
+    mode: input.diagrams.mode!,
+    ...(input.diagrams.preferGenerated === undefined ? {} : { preferGenerated: input.diagrams.preferGenerated }),
+    ...(input.diagrams.prompt === undefined ? {} : { prompt: { path: input.diagrams.prompt.path, ...(input.diagrams.prompt.id === undefined ? {} : { id: input.diagrams.prompt.id }) } }),
+  };
   return { profile: { id: p.id, name: p.name, model: p.model, endpoint: p.endpoint,
     prompt: p.prompt, glossaries, ...(p.quality === undefined ? {} : { quality: p.quality }),
     ...(p.preserveFormatting === undefined ? {} : { preserveFormatting: p.preserveFormatting }),
     ...(p.formattingGuide === undefined ? {} : { formattingGuide: p.formattingGuide }) }, output: input.output, recursive: input.recursive, exclude,
+    ...(input.includeDocuments === undefined ? {} : { includeDocuments: input.includeDocuments }),
     ...(notebookIds === undefined ? {} : { notebookIds }),
     ...(input.automaticCheck === undefined ? {} : { automaticCheck: input.automaticCheck }),
     ...(input.automaticCheckRecentPages === undefined ? {} : { automaticCheckRecentPages: input.automaticCheckRecentPages }),
-    ...(digestCategoryName === undefined ? {} : { digestCategoryName }) };
+    ...(digestCategoryName === undefined ? {} : { digestCategoryName }),
+    ...(promptFiles === undefined ? {} : { promptFiles }),
+    ...(diagrams === undefined ? {} : { diagrams }) };
 }
 async function validate(value: any): Promise<SharedMirror> {
   if (!value || value.kind !== "mirror" || value.version !== 1 ||

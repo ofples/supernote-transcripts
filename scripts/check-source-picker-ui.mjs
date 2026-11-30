@@ -37,7 +37,11 @@ for (const platform of ["desktop", "nomad"]) {
     return list && list.getAttribute("aria-busy") === "false";
   });
   const openPickerAtNotes = async command => {
-    await page.evaluate(name => window.__streamlinedFixture.commands.get(name)?.callback(), command);
+    await page.evaluate(name => {
+      const action = window.__streamlinedFixture.commands.get(name);
+      if (action?.checkCallback) action.checkCallback(false);
+      else action?.callback();
+    }, command);
     await waitList();
     if (platform === "nomad") {
       await root.getByRole("button", { name: "Open folder UX Fixture" }).click();
@@ -49,6 +53,10 @@ for (const platform of ["desktop", "nomad"]) {
   const initialCommands = await page.evaluate(() => [...window.__streamlinedFixture.commands.keys()]);
   assert(initialCommands.includes("add-source"), `${platform}: Add source command missing`);
   assert(initialCommands.includes("transcribe-selection"), `${platform}: Transcribe command missing`);
+  const transcribeAvailableWithAIOff = await page.evaluate(() => window.__streamlinedFixture.commands.get("transcribe-selection")?.checkCallback?.(true));
+  assert(transcribeAvailableWithAIOff === (platform === "desktop"), `${platform}: transcription command AI-off gate is incorrect`);
+  if (platform === "nomad") await page.evaluate(() => { window.__streamlinedFixture.controller.aiEnabled = true; });
+  assert(await page.evaluate(() => window.__streamlinedFixture.commands.get("transcribe-selection")?.checkCallback?.(true)) === true, `${platform}: transcription command did not become available when permitted`);
   if (platform === "nomad") assert(!(await fixture()).workspaceEventNames.includes("file-menu"), "Nomad must not register a vault-relative file-menu transcription action");
 
   await openPickerAtNotes("add-source");
@@ -56,14 +64,14 @@ for (const platform of ["desktop", "nomad"]) {
   const entryButtons = root.locator(".st-browser-entry");
   const names = await entryButtons.evaluateAll(buttons => buttons.map(button => button.getAttribute("aria-label")));
   assert(names[0] === "Open folder Archive" && names[1] === "Open folder Extra", `${platform}: folders are not sorted before files: ${JSON.stringify(names)}`);
-  assert(names.findIndex(name => name?.startsWith("Select notebook ")) > 0, `${platform}: notebook rows are absent from the same list: ${JSON.stringify(names)}`);
+  assert(names.findIndex(name => name?.startsWith("Select file ")) > 0, `${platform}: source file rows are absent from the same list: ${JSON.stringify(names)}`);
   await entryButtons.first().focus();
   await entryButtons.first().press("ArrowDown");
   const keyboardMoved = await page.evaluate(() => document.activeElement?.getAttribute("aria-label"));
   assert(keyboardMoved === names[1], `${platform}: ArrowDown did not move keyboard focus to the next row`);
   await root.getByRole("button", { name: "Open folder Archive" }).click();
   await waitList();
-  assert(await root.locator(".st-browser-empty").innerText() === "No notebooks or folders here.", `${platform}: empty folder state missing`);
+  assert(await root.locator(".st-browser-empty").innerText() === "No supported files or folders here.", `${platform}: empty folder state missing`);
   await root.locator(".st-browser-parent").click();
   await waitList();
   const notesRoot = (await fixture()).paths.working.replace(/\/Journal\/Reflection\.note$/, "");
@@ -78,7 +86,7 @@ for (const platform of ["desktop", "nomad"]) {
   await openPickerAtNotes("add-source");
   await root.getByRole("button", { name: "Open folder Loose" }).click();
   await waitList();
-  await root.getByRole("button", { name: "Select notebook Loose notebook.note" }).click();
+  await root.getByRole("button", { name: "Select file Loose notebook.note" }).click();
   const fileTarget = await root.locator(".st-source-picker-add").getAttribute("data-source-target");
   assert(fileTarget.endsWith("Loose notebook.note"), `${platform}: selected file is not the footer target: ${fileTarget}`);
   await root.locator(".st-source-picker-add").click();
@@ -99,17 +107,29 @@ for (const platform of ["desktop", "nomad"]) {
   await openPickerAtNotes("add-source");
   await root.getByRole("button", { name: "Open folder Journal" }).click();
   await waitList();
-  await root.getByRole("button", { name: "Select notebook Reflection.note" }).click();
+  await root.getByRole("button", { name: "Select file Reflection.note" }).click();
   await root.locator(".st-source-picker-add").click();
   await root.locator(".st-source-section").waitFor();
   counters = await page.evaluate(() => window.__streamlinedFixture.controller.actionCounters);
   assert(counters.sourceRegistrations.at(-1).status === "overlap", `${platform}: overlapping selection was not routed through the existing rule`);
   assert(await root.locator(".st-source-title").innerText() === "Journal", `${platform}: overlap did not open the owning source configuration`);
-  await root.locator(".st-back").click();
+  const documentsChoice = root.getByRole("checkbox", { name: "Include PDFs and images", exact: true });
+  if (platform === "desktop") {
+    assert(!await documentsChoice.isChecked(), "desktop: legacy folder silently opted into PDF/image processing");
+    await documentsChoice.check();
+    await root.getByRole("button", { name: "Save", exact: true }).click();
+    await root.locator(".st-source-section").waitFor({ state: "detached" });
+    const saved = await page.evaluate(() => window.__streamlinedFixture.controller.config.rules.find(rule => rule.source.endsWith("/Journal")));
+    assert(saved?.includeDocuments === true, "desktop: document-format opt-in did not persist");
+    assert((await page.evaluate(() => window.__streamlinedFixture.controller.actionCounters.update)) === 0, "desktop: document-format opt-in started processing");
+  } else {
+    assert(await documentsChoice.count() === 0, "Nomad must not offer unsupported document processing");
+    await root.locator(".st-back").click();
+  }
   await openPickerAtNotes("add-source");
   await root.getByRole("button", { name: "Open folder Loose" }).click();
   await waitList();
-  await root.getByRole("button", { name: "Select notebook Loose notebook.note" }).click();
+  await root.getByRole("button", { name: "Select file Loose notebook.note" }).click();
   await root.locator(".st-source-picker-add").click();
   await root.locator(".st-source-section").waitFor();
   counters = await page.evaluate(() => window.__streamlinedFixture.controller.actionCounters);
@@ -125,7 +145,7 @@ for (const platform of ["desktop", "nomad"]) {
   await recursion.selectOption("true");
   await root.getByRole("textbox", { name: "Transcript folder inside this vault" }).fill("Custom/Transcripts");
   await root.getByRole("combobox", { name: "Recognition profile" }).selectOption("research-profile");
-  await root.getByRole("combobox", { name: "Recognition prompt" }).selectOption(JSON.stringify(["recognition-exact", 2]));
+  await root.getByRole("combobox", { name: "Recognition prompt", exact: true }).selectOption("_supernote/Prompts/Fixture recognition.md");
   await root.locator(".st-browser-parent").click();
   await waitList();
   await root.getByRole("button", { name: "Open folder Archive" }).click();
@@ -134,14 +154,14 @@ for (const platform of ["desktop", "nomad"]) {
   assert(await root.getByRole("combobox", { name: "Folder contents" }).inputValue() === "true", `${platform}: recursion option was lost during folder navigation`);
   assert(await root.getByRole("textbox", { name: "Transcript folder inside this vault" }).inputValue() === "Custom/Transcripts", `${platform}: destination option was lost during folder navigation`);
   assert(await root.getByRole("combobox", { name: "Recognition profile" }).inputValue() === "research-profile", `${platform}: profile option was lost during folder navigation`);
-  assert(await root.getByRole("combobox", { name: "Recognition prompt" }).inputValue() === JSON.stringify(["recognition-exact", 2]), `${platform}: exact prompt revision was lost during folder navigation`);
+  assert(await root.getByRole("combobox", { name: "Recognition prompt", exact: true }).inputValue() === "_supernote/Prompts/Fixture recognition.md", `${platform}: selected prompt note was lost during folder navigation`);
   await root.locator(".st-body").evaluate(element => { element.scrollTop = 0; });
   await page.screenshot({ path: join(screenshots, `${platform}-transcribe-picker.png`) });
   await root.locator(".st-source-picker-transcribe").click();
   await root.locator(".st-queue-live").waitFor();
   counters = await page.evaluate(() => window.__streamlinedFixture.controller.actionCounters);
   assert(counters.transcriptionSelections.length === 1 && counters.transcriptionSelections[0].kind === "folder", `${platform}: folder transcription was not submitted exactly once`);
-  assert(JSON.stringify(counters.transcriptionSelections[0].options) === JSON.stringify({ recursive: true, output: "Custom/Transcripts", profileId: "research-profile", prompt: { id: "recognition-exact", revision: 2 } }), `${platform}: folder run options were not scoped to the request: ${JSON.stringify(counters.transcriptionSelections[0].options)}`);
+  assert(JSON.stringify(counters.transcriptionSelections[0].options) === JSON.stringify({ recursive: true, output: "Custom/Transcripts", profileId: "research-profile", promptFile: { path: "_supernote/Prompts/Fixture recognition.md" } }), `${platform}: folder run options were not scoped to the request: ${JSON.stringify(counters.transcriptionSelections[0].options)}`);
   assert(counters.update === 0 && counters.recognitionNow.length === 0, `${platform}: Transcribe also invoked the saved Update flow`);
 
   await openPickerAtNotes("transcribe-selection");
@@ -151,7 +171,7 @@ for (const platform of ["desktop", "nomad"]) {
   assert(await root.getByRole("textbox", { name: "Transcript folder inside this vault" }).count() === 0, `${platform}: destination override was shown for a configured source`);
   assert(await root.getByRole("combobox", { name: "Recognition profile" }).inputValue() === "", `${platform}: run options did not reset when the picker reopened`);
   assert(await root.getByRole("combobox", { name: "Recognition prompt" }).inputValue() === "", `${platform}: prompt selection did not reset when the picker reopened`);
-  await root.getByRole("button", { name: "Select notebook New fixture notebook.note" }).click();
+  await root.getByRole("button", { name: "Select file New fixture notebook.note" }).click();
   const transcribeTarget = await root.locator(".st-source-picker-transcribe").getAttribute("data-source-target");
   assert(transcribeTarget.endsWith("New fixture notebook.note"), `${platform}: selected notebook is not the Transcribe target`);
   await root.locator(".st-source-picker-transcribe").click();
@@ -161,6 +181,30 @@ for (const platform of ["desktop", "nomad"]) {
   assert(counters.transcriptionSelections[1].path.endsWith("Extra/New fixture notebook.note"), `${platform}: Transcribe used an unexpected path`);
   assert(Object.keys(counters.transcriptionSelections[1].options).length === 0, `${platform}: reopened Transcribe inherited previous run options`);
   assert(counters.update === 0 && counters.recognitionNow.length === 0, `${platform}: Transcribe also invoked the saved Update flow`);
+
+  await openPickerAtNotes("transcribe-selection");
+  await root.getByRole("button", { name: "Open folder Extra" }).click();
+  await waitList();
+  const supportedFileNames = await root.locator(".st-browser-entry").evaluateAll(buttons => buttons.map(button => button.getAttribute("aria-label")));
+  if (platform === "desktop") {
+    for (const extension of ["Daily.pdf", "Scan.png", "Portrait.jpg", "Photo.jpeg", "Page.webp"])
+      assert(supportedFileNames.includes(`Select file ${extension}`), `desktop: picker omitted ${extension}: ${JSON.stringify(supportedFileNames)}`);
+    await page.screenshot({ path: join(screenshots, "desktop-supported-files-picker.png") });
+    await root.getByRole("button", { name: "Select file Daily.pdf" }).click();
+    await root.locator(".st-source-picker-transcribe").click();
+    await root.locator(".st-queue-live").waitFor();
+    counters = await page.evaluate(() => window.__streamlinedFixture.controller.actionCounters);
+    assert(counters.transcriptionSelections.length === 3 && counters.transcriptionSelections[2].path.endsWith("Extra/Daily.pdf"), `desktop: AI-off PDF selection did not reach the transcription runtime: ${JSON.stringify(counters.transcriptionSelections)}`);
+    assert(await page.evaluate(() => window.__streamlinedFixture.controller.aiEnabled) === false, "desktop: PDF fixture unexpectedly enabled AI recognition");
+  } else {
+    for (const extension of ["Daily.pdf", "Scan.png", "Portrait.jpg", "Photo.jpeg", "Page.webp"])
+      assert(!supportedFileNames.some(name => name?.endsWith(extension)), `Nomad: unsupported ${extension} was listed: ${JSON.stringify(supportedFileNames)}`);
+    await root.getByRole("button", { name: "Select file New fixture notebook.note" }).click();
+    await root.locator(".st-source-picker-transcribe").click();
+    await root.locator(".st-queue-live").waitFor();
+    counters = await page.evaluate(() => window.__streamlinedFixture.controller.actionCounters);
+    assert(counters.transcriptionSelections.length === 3 && counters.transcriptionSelections[2].path.endsWith("New fixture notebook.note"), "Nomad: .note transcription stopped reaching its existing runtime path");
+  }
 
   if (platform === "desktop") {
     const fileMenu = (target, folder = false) => page.evaluate(({ target, folder }) => {
@@ -176,13 +220,18 @@ for (const platform of ["desktop", "nomad"]) {
       return items[0]?.title;
     }, { target, folder });
     const title = await fileMenu("Notes/Extra/New fixture notebook.note");
-    assert(title === "Transcribe this notebook", `desktop: notebook file-menu action missing: ${title}`);
-    await page.waitForFunction(() => window.__streamlinedFixture.controller.actionCounters.transcriptionSelections.length === 3);
+    assert(title === "Transcribe this file", `desktop: source-file file-menu action missing: ${title}`);
+    await page.waitForFunction(() => window.__streamlinedFixture.controller.actionCounters.transcriptionSelections.length === 4);
     const selection = await page.evaluate(() => window.__streamlinedFixture.controller.actionCounters.transcriptionSelections.at(-1));
     assert(selection.path === "C:/UX Fixture/Notes/Extra/New fixture notebook.note" && selection.kind === "file", `desktop: explorer action did not resolve the clicked file's absolute path: ${JSON.stringify(selection)}`);
+    const pdfTitle = await fileMenu("Notes/Extra/Daily.pdf");
+    assert(pdfTitle === "Transcribe this file", `desktop: PDF file-menu action missing: ${pdfTitle}`);
+    await page.waitForFunction(() => window.__streamlinedFixture.controller.actionCounters.transcriptionSelections.length === 5);
+    const pdfSelection = await page.evaluate(() => window.__streamlinedFixture.controller.actionCounters.transcriptionSelections.at(-1));
+    assert(pdfSelection.path === "C:/UX Fixture/Notes/Extra/Daily.pdf" && pdfSelection.kind === "file", `desktop: PDF file-menu action did not reach transcription selection with AI off: ${JSON.stringify(pdfSelection)}`);
     const folderTitle = await fileMenu("Notes/Extra", true);
     assert(folderTitle === "Transcribe this folder", `desktop: folder file-menu action missing: ${folderTitle}`);
-    await page.waitForFunction(() => window.__streamlinedFixture.controller.actionCounters.transcriptionSelections.length === 4);
+    await page.waitForFunction(() => window.__streamlinedFixture.controller.actionCounters.transcriptionSelections.length === 6);
     const folderSelection = await page.evaluate(() => window.__streamlinedFixture.controller.actionCounters.transcriptionSelections.at(-1));
     assert(folderSelection.path === "C:/UX Fixture/Notes/Extra" && folderSelection.kind === "folder", `desktop: folder explorer action did not use the selected local folder: ${JSON.stringify(folderSelection)}`);
     assert(await fileMenu("", true) === undefined, "desktop: vault-root explorer context unexpectedly received a Transcribe action");
@@ -205,19 +254,19 @@ for (const platform of ["desktop", "nomad"]) {
     fixture.controller.notify();
   });
   const oneTime = root.locator(".st-queue-one-time");
-  assert((await oneTime.innerText()).includes("Standalone"), `${platform}: completed one-time result is not reachable from Queue`);
+  assert(await oneTime.count() === 1 && (await oneTime.innerText()).includes("Standalone"), `${platform}: completed one-time result is not reachable from Queue (screen=${await root.locator(".st-header").innerText()}, issues=${await root.locator(".st-error").allInnerTexts()})`);
   await oneTime.getByRole("button", { name: "Details", exact: true }).click();
   await root.locator(".st-detail-live").waitFor();
   await root.locator(".st-cleanup-open").click();
   await root.locator(".st-cleanup-workflow").waitFor();
-  await root.getByRole("combobox", { name: "Cleanup prompt" }).selectOption(JSON.stringify(["cleanup-exact", 2]));
+  await root.getByRole("combobox", { name: "Cleanup prompt", exact: true }).selectOption("_supernote/Prompts/Fixture cleanup.md");
   await page.screenshot({ path: join(screenshots, `${platform}-cleanup.png`) });
   let cleanupOptions = await page.evaluate(() => window.__streamlinedFixture.controller.actionCounters.cleanupEstimates.at(-1)?.options);
-  assert(cleanupOptions?.prompt?.id === "cleanup-exact" && cleanupOptions.prompt.revision === 2, `${platform}: cleanup estimate did not receive the exact prompt revision: ${JSON.stringify(cleanupOptions)}`);
+  assert(cleanupOptions?.promptFile?.path === "_supernote/Prompts/Fixture cleanup.md", `${platform}: cleanup estimate did not receive the selected prompt note: ${JSON.stringify(cleanupOptions)}`);
   await root.locator(".st-cleanup-run").click();
   await page.waitForFunction(() => window.__streamlinedFixture.controller.actionCounters.cleanupRuns.length === 1);
   cleanupOptions = await page.evaluate(() => window.__streamlinedFixture.controller.actionCounters.cleanupRuns[0].options);
-  assert(cleanupOptions?.prompt?.id === "cleanup-exact" && cleanupOptions.prompt.revision === 2, `${platform}: cleanup did not run with the exact prompt revision: ${JSON.stringify(cleanupOptions)}`);
+  assert(cleanupOptions?.promptFile?.path === "_supernote/Prompts/Fixture cleanup.md", `${platform}: cleanup did not run with the selected prompt note: ${JSON.stringify(cleanupOptions)}`);
   await root.locator(".st-reprocess-open").click();
   await root.getByRole("button", { name: "Select page 2", exact: true }).click();
   assert(await root.getByRole("textbox", { name: "Pages", exact: true }).inputValue() === "2", `${platform}: preview card did not update the page range`);
@@ -256,7 +305,7 @@ for (const platform of ["desktop", "nomad"]) {
     await page.evaluate(() => window.__streamlinedFixture.statusBarItem.click());
     const nextActivity = page.locator(".st-activity-modal");
     await nextActivity.waitFor();
-    const pageIssue = nextActivity.locator(".st-activity-issues button").nth(1);
+    const pageIssue = nextActivity.locator(".st-activity-issues").getByRole("button",{name:/Failed\.note/}).first();
     assert(await pageIssue.count() > 0, "desktop: the one-time page issue fixture is missing");
     await pageIssue.click();
     await nextActivity.waitFor({ state: "detached" });
@@ -267,7 +316,7 @@ for (const platform of ["desktop", "nomad"]) {
   }
 
   assert(errors.length === 0, `${platform}: browser errors: ${errors.join("; ")}`);
-  reports.push({ platform, foldersFirst: true, keyboardNavigation: true, emptyAndRetryStates: true, fileAndFolderRegistration: true, registrationDidNotStartRecognition: true, scopedTranscribe: true, runOptions: true, publishedOneTimeResult: true, cleanupAndReRecognition: true, desktopExplorerFileAndFolderPaths: platform === "desktop", activitySourceAndOneTimeIssueNavigation: activityIssueNavigation });
+  reports.push({ platform, foldersFirst: true, keyboardNavigation: true, emptyAndRetryStates: true, fileAndFolderRegistration: true, registrationDidNotStartRecognition: true, scopedTranscribe: true, runOptions: true, desktopFormatsAndAiOffPdf: platform === "desktop", androidOnlyNoteAndAiGate: platform === "nomad", publishedOneTimeResult: true, cleanupAndReRecognition: true, desktopExplorerFileAndFolderPaths: platform === "desktop", activitySourceAndOneTimeIssueNavigation: activityIssueNavigation });
   await browser.close();
 }
 

@@ -1,6 +1,7 @@
 import { CONTINUE_PAGE_TEXT, EMPTY_PAGE_TEXT } from "./prompts.mjs";
 import { displayedPageText } from "./provenance.mjs";
 import { validateReconciledText } from "./edit-reconciliation.mjs";
+import { EMBEDDED_TEXT_RECIPE, sourceFormat, transcriptFilename } from "./source-formats.mjs";
 const pathParts = (value) => value.split("/");
 export function validateSource(value, platform) {
   const path = value.trim().replace(/\\/g, "/").replace(/\/+$/, "");
@@ -8,7 +9,7 @@ export function validateSource(value, platform) {
   if (
     platform === "nomad" ? !android : !/^([a-zA-Z]:\/|\/)/.test(path)
   )
-    throw new Error(platform === "nomad" ? "Source must be inside /storage/emulated/0/Note." : "Choose an absolute local source folder or .note path.");
+    throw new Error(platform === "nomad" ? "Source must be inside /storage/emulated/0/Note." : "Choose an absolute local file or folder.");
   if (
     pathParts(path).some((p) => p === "." || p === "..") ||
     /[\u0000-\u001f\\]/.test(path)
@@ -29,35 +30,41 @@ export function validateDestination(value) {
     throw new Error("Choose a normal folder inside this vault.");
   return value;
 }
+export function matchesRuleSource(path, rule) {
+  if (path === rule.source) return true;
+  const format = sourceFormat(path);
+  return path.startsWith(rule.source.replace(/\/+$/, "") + "/") &&
+    (format === undefined || format === "supernote" || rule.includeDocuments === true);
+}
 export function ruleFor(path, rules) {
   return rules
     .filter(
       (r) =>
-        r.enabled &&
-        (path === r.source ||
-          path.startsWith(r.source.replace(/\/+$/, "") + "/")),
+        r.enabled && matchesRuleSource(path, r),
     )
     .sort((a, b) => b.source.length - a.source.length)[0];
 }
 export function relativeToRule(path, rule) {
   const source = validateSource(rule.source);
-  const relative = source.toLowerCase().endsWith(".note")
+  if (path !== source && !path.startsWith(source + "/"))
+    throw new Error("Document is outside this source.");
+  const relative = path === source
     ? source.split("/").pop()
     : path.slice(source.length + 1);
   if (
     !relative ||
     relative.split("/").some((p) => !p || p === "." || p === "..") ||
-    !relative.toLowerCase().endsWith(".note")
+    !sourceFormat(relative)
   )
     throw new Error("Invalid notebook path.");
   return relative;
 }
 export function mirrorPath(path, rule) {
   validateDestination(rule.output);
-  return `${rule.output}/${relativeToRule(path, rule).slice(0, -5)}.md`;
+  return `${rule.output}/${transcriptFilename(relativeToRule(path, rule))}`;
 }
 export function excluded(path, source, exclude) {
-  const relative = source.toLowerCase().endsWith(".note")
+  const relative = path === source
     ? path.split("/").pop()
     : path.slice(source.replace(/\/+$/, "").length + 1);
   return excludedRelative(relative, exclude);
@@ -181,7 +188,7 @@ export function buildMarkdown(notebook, showPageHeadings = true) {
     }).filter(Boolean).join("\n");
 }
 export function profileNeedsRefresh(notebook, recipe) {
-  return Object.values(notebook.pages).some((page) => page.recipe !== recipe);
+  return Object.values(notebook.pages).some((page) => page.recipe !== EMBEDDED_TEXT_RECIPE && page.recipe !== recipe);
 }
 
 const cleanText = (value) => typeof value === "string" ? value.replace(/\r\n?/g, "\n").trim() : "";
@@ -211,7 +218,7 @@ function unsafeContinuationBoundary(previous, next) {
 }
 
 /** Parse one structured response; valid siblings survive malformed entries. */
-export function parseRecognitionGroup(raw, targets, { allowLegacy = false, availablePages = /** @type {number[] | undefined} */ (undefined) } = {}) {
+export function parseRecognitionGroup(raw, targets, { allowLegacy = false, allowDiagrams = false, availablePages = /** @type {number[] | undefined} */ (undefined) } = {}) {
   const wanted = new Map(targets.map((page) => [page.number, page]));
   const failures = [];
   const results = [];
@@ -258,7 +265,21 @@ export function parseRecognitionGroup(raw, targets, { allowLegacy = false, avail
           : { status: "conflict", reason: structural.reason };
       } else reconciliation = { status: "conflict", reason: "The transcription response contained malformed reconciliation data." };
     }
-    results.push({ page, text, ...(reconciliation ? { reconciliation } : {}) });
+    let diagrams, diagramIssue;
+    if(allowDiagrams){
+      const ids=new Set(), regions=entry.diagrams;
+      const valid=Array.isArray(regions)&&regions.length<=20&&regions.every(region=>{
+        if(!region||typeof region.id!=="string"||!/^[A-Za-z0-9_-]{1,80}$/.test(region.id)||ids.has(region.id)||
+          !Array.isArray(region.bounds)||region.bounds.length!==4||!region.bounds.every(Number.isFinite))return false;
+        ids.add(region.id);const [x,y,w,h]=region.bounds;
+        return x>=0&&y>=0&&w>0&&h>0&&x+w<=1&&y+h<=1;
+      });
+      const tokens=[...text.matchAll(/\{\{diagram:([^}]+)\}\}/g)].map(match=>match[1]);
+      if(valid&&tokens.length===regions.length&&tokens.every(id=>ids.has(id))&&new Set(tokens).size===tokens.length)diagrams=regions;
+      else {diagramIssue="Diagram locations were incomplete or invalid. The page text was saved; re-recognize this page to retry extraction.";
+        text=text.replace(/\{\{diagram:[^}]+\}\}/g,"[Diagram extraction needs attention.]");}
+    }
+    results.push({ page, text, ...(reconciliation ? { reconciliation } : {}), ...(diagrams?{diagrams}:{}),...(diagramIssue?{diagramIssue}:{}) });
   }
   for (const page of targets) {
     if (failures.some((failure) => failure.page === page)) continue;

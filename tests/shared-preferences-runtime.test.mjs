@@ -11,7 +11,8 @@ await build({ entryPoints: [`${directory}src/runtime.ts`], outfile: `${directory
     { name: "shared-preferences-runtime", setup(build) {
       build.onResolve({ filter: /^obsidian$/ }, () => ({ path: `${directory}tests/mock-obsidian.mjs` }));
       build.onResolve({ filter: /^\.\/reader$/ }, args => args.importer.endsWith("runtime.ts") ? ({ path: `${directory}tests/mock-reader.mjs` }) : undefined);
-      build.onResolve({ filter: /^\.\/desktop-reader$/ }, () => ({ path: `${directory}tests/mock-reader.mjs` }));
+      build.onResolve({ filter: /^\.\/pdf-reader$/ }, () => ({path:"fixture-pdf-reader",external:true}));
+      build.onResolve({ filter: /^\.\/desktop-reader$/ }, () => ({path:`${directory}tests/mock-reader.mjs`}));
       build.onResolve({ filter: /^\.\/ui$/ }, () => ({ path: `${directory}tests/mock-ui.mjs` }));
     } },
   ] });
@@ -45,6 +46,7 @@ function localStore(values = {}) {
 test("first shared defaults require an explicit choice, then later defaults hydrate without changing local execution state", async () => {
   shared.clear();
   globalThis.__desktop = true;
+  localStore();
   const desktop = device("desktop");
   await desktop.plugin.saveConfig();
   desktop.plugin.config.profiles[0].model = "model-b";

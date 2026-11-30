@@ -31,9 +31,17 @@ export default class StreamlinedUIFixture {
     const researchProfile = { id: "research-profile", name: "Research", model: "gpt-5.6-sol", endpoint: "https://api.openai.com/v1/responses", prompt: "Research fixture instructions.", glossaries: ["Reference/Fixture glossary.md"], quality: "fast" as const };
     const config: any = {
       version: 1,
+      promptFolder: "_supernote/Prompts",
+      promptFiles: {
+        recognition: { path: "_supernote/Prompts/Fixture recognition.md", id: "fixture-recognition" },
+        cleanup: { path: "_supernote/Prompts/Fixture cleanup.md", id: "fixture-cleanup" },
+        diagram: { path: "_supernote/Prompts/Fixture diagram.md", id: "fixture-diagram" },
+      },
+      diagrams: { mode: "generate", preferGenerated: true },
+      diagramImage: { endpoint: "https://fixture.invalid/images", model: "fixture-image-model", dailyLimit: 3 },
       profiles: [general, researchProfile],
       rules: [
-        { id: "journal-source", enabled: true, source: journal, output: "Fixture Output/Journal", recursive: true, exclude: [], profileId: general.id },
+        { id: "journal-source", enabled: true, source: journal, output: "Fixture Output/Journal", recursive: true, exclude: [], profileId: general.id, promptFiles: { cleanup: { path: "Reference/Formatting conventions.md" } }, diagrams: { mode: "extract" } },
         { id: "research-source", enabled: true, source: research, output: "Fixture Output/Research", recursive: true, exclude: [], profileId: researchProfile.id },
       ],
       intervalMinutes: 5, batchPages: 1, continuous: false, showPageHeadings: true,
@@ -44,6 +52,14 @@ export default class StreamlinedUIFixture {
       [paths.waitingB]: makeState(paths.waitingB, "research-source", 4, 0, "queued"),
       [paths.paused]: makeState(paths.paused, "research-source", 3, 1, "queued", true),
       [paths.attention]: makeState(paths.attention, "research-source", 3, 1, "partial", false, true),
+    };
+    states[paths.working].pages["page-1"].recognition = {
+      provider: "api", model: "fixture-model", quality: "fast", recognizedAt: "2026-11-20T00:00:00.000Z",
+      promptHash: "fixture-prompt", glossaryHash: "fixture-glossary", diagramExtractionVersion: 1,
+    };
+    states[paths.working].pages["page-2"].recognition = {
+      provider: "api", model: "fixture-model", quality: "fast", recognizedAt: "2026-11-20T00:00:00.000Z",
+      promptHash: "fixture-prompt", glossaryHash: "fixture-glossary", diagramIssue: "Synthetic evidence could not be cropped; review the page and adjust the crop.",
     };
     const store: any = {
       version: 1, notebooks: states, history: [],
@@ -87,6 +103,55 @@ export default class StreamlinedUIFixture {
         }
       },
     };
+    const promptSnapshotFiles: any = {
+      folder: config.promptFolder,
+      files: [
+        { id: "fixture-recognition", path: "_supernote/Prompts/Fixture recognition.md", name: "Fixture recognition", scope: "recognition", text: "Read handwriting accurately.", hash: "fixture-recognition-hash" },
+        { id: "fixture-cleanup", path: "_supernote/Prompts/Fixture cleanup.md", name: "Fixture cleanup", scope: "cleanup", text: "Preserve original meaning.", hash: "fixture-cleanup-hash" },
+        { id: "fixture-diagram", path: "_supernote/Prompts/Fixture diagram.md", name: "Fixture diagram", scope: "diagram", text: "Keep diagram labels legible.", hash: "fixture-diagram-hash" },
+      ],
+      allFiles: [
+        { path: "_supernote/Prompts/Fixture recognition.md", name: "Fixture recognition" },
+        { path: "_supernote/Prompts/Fixture cleanup.md", name: "Fixture cleanup" },
+        { path: "_supernote/Prompts/Fixture diagram.md", name: "Fixture diagram" },
+        { path: "Reference/Fixture glossary.md", name: "Fixture glossary" },
+        { path: "Journal/Fixture glossary.md", name: "Fixture glossary" },
+        { path: "Reference/Formatting conventions.md", name: "Formatting conventions" },
+      ],
+      issues: [{ path: "_supernote/Prompts/Broken note.md", message: "Prompt note frontmatter could not be parsed safely." }],
+      defaults: copy(config.promptFiles),
+    };
+    const promptFiles: any = {
+      async getSnapshot() {
+        if ((window as any).__promptFilesFailure) throw new Error("Synthetic prompt file listing failure.");
+        return copy(promptSnapshotFiles);
+      },
+      async create(scope: string, name?: string) {
+        const label = name?.trim() || `New ${scope} prompt`;
+        const ref = { path: `${promptSnapshotFiles.folder}/${label}.md`, id: `new-${scope}-${Date.now()}` };
+        promptSnapshotFiles.files.push({ ...ref, name: label, scope, text: "", hash: "fixture-new-hash" });
+        promptSnapshotFiles.allFiles.push({ path: ref.path, name: label });
+        counters.promptCreated = (counters.promptCreated ?? 0) + 1;
+        return ref;
+      },
+      async choose(scope: string, path: string, ruleId?: string) {
+        if (ruleId) {
+          const rule = config.rules.find((item: any) => item.id === ruleId);
+          if (rule) rule.promptFiles = { ...(rule.promptFiles ?? {}), [scope]: { path } };
+        } else {
+          config.promptFiles[scope] = { path };
+          promptSnapshotFiles.defaults[scope] = { path };
+        }
+        counters.promptChoices = (counters.promptChoices ?? 0) + 1;
+      },
+      async open(path: string) { counters.openedOutputs.push(path); },
+      async moveLibrary(folder: string) { promptSnapshotFiles.folder = folder; config.promptFolder = folder; counters.promptFolderMoves = (counters.promptFolderMoves ?? 0) + 1; },
+    };
+    const fixtureDiagrams: any[] = [{
+      id: "fixture-diagram-1", pageId: "page-1", fingerprint: "fixture-diagram-fingerprint",
+      bounds: [0.12, 0.18, 0.62, 0.48], originalPath: "_supernote/Diagrams/page-1-original.png",
+      generatedPath: "_supernote/Diagrams/page-1-generated.png", selected: "original", jobId: "fixture-image-job",
+    }];
     let storagePrefs = { hideInExplorer: true, excludeFromSearch: true };
     const counters: any = {
       saveConfig: 0, saveCostSettings: 0, update: 0, pause: 0, resume: 0,
@@ -111,6 +176,9 @@ export default class StreamlinedUIFixture {
     const controller: any = {
       platform: FIXTURE_PLATFORM,
       promptLibrary,
+      promptFiles,
+      diagramImageSettings: config.diagramImage,
+      diagramImageApiKey: "",
       provider: "api",
       concurrency: FIXTURE_PLATFORM === "desktop" ? 4 : 1,
       showPageHeadings: false,
@@ -120,6 +188,9 @@ export default class StreamlinedUIFixture {
         activePage: { source: paths.working, number: 3, total: 6 }, activePages: [3],
       },
       apiKey: "fixture-only-key", aiEnabled: false, autoEnabled: false,
+      dailyDigestSettings: { enabled: true, folder: "Supernote Transcripts/Daily Digests", hour: 7 },
+      dailyDigestStatus: { running: false, message: "Daily digest needs attention.", issue: "Previous digest could not be written." },
+      async retryDailyDigest() { counters.retryDailyDigest = (counters.retryDailyDigest ?? 0) + 1; },
       subscriptionStatus: { connected: true, status: "Synthetic fixture account" },
       subscriptionPairing: undefined as undefined | { code: string; addresses: string[]; status: string; expiresAt: number },
       discoveryResults: [] as { address: string }[],
@@ -298,12 +369,30 @@ export default class StreamlinedUIFixture {
       retryNotebook: async (source: string) => { counters.retry.push(source); emit(); },
       retryPage: async (source: string, pageId: string) => { counters.retryPage.push({ source, pageId }); delete store.notebooks[source]?.pageIssues?.[pageId]; store.notebooks[source].status = "queued"; emit(); },
       skipPage: async (source: string, pageId: string) => { counters.skipPage.push({ source, pageId }); const issue = store.notebooks[source]?.pageIssues?.[pageId]; if (issue) issue.status = "skipped"; emit(); },
-      preview: async () => { throw new Error("Preview disabled in the synthetic fixture."); },
+      preview: async (_source: string, page: number) => `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="600" height="800"><rect width="600" height="800" fill="#eee"/><text x="40" y="80" font-size="36">Synthetic page ${page}</text><rect x="80" y="220" width="380" height="260" fill="#fff" stroke="#333" stroke-width="4"/><path d="M120 420 L260 280 L400 420" fill="none" stroke="#007acc" stroke-width="8"/></svg>`)}`,
+      diagramEntries: (source: string) => source === paths.working ? copy(fixtureDiagrams) : [],
+      selectDiagramVersion: async (_source: string, _pageId: string, id: string, version: "original" | "generated") => {
+        const item = fixtureDiagrams.find((entry) => entry.id === id);
+        if (item) item.selected = version;
+        counters.diagramVersionSelections = (counters.diagramVersionSelections ?? 0) + 1;
+        emit();
+      },
+      adjustDiagramCrop: async (_source: string, _pageId: string, id: string, bounds: [number, number, number, number]) => {
+        const item = fixtureDiagrams.find((entry) => entry.id === id);
+        if (item) item.bounds = copy(bounds);
+        counters.diagramCropAdjustments = (counters.diagramCropAdjustments ?? 0) + 1;
+        emit();
+      },
+      retryDiagram: async () => { counters.diagramRetries = (counters.diagramRetries ?? 0) + 1; emit(); },
+      saveDiagramImageSettings: (value: any) => { config.diagramImage = copy(value); controller.diagramImageSettings = copy(value); },
       manual: async () => { throw new Error("Recognition disabled in the synthetic fixture."); },
       openOutput: async (path: string) => { counters.openedOutputs.push(path); },
     };
     const mockFolders: Record<string, { folders: string[]; files: string[] }> = {
-      "": { folders: ["Fixture Output", "Reference"], files: [] },
+      "": { folders: ["Fixture Output", "Reference", "_supernote"], files: [] },
+      "_supernote": { folders: ["Prompts", "Diagrams"], files: [] },
+      "_supernote/Prompts": { folders: [], files: [] },
+      "_supernote/Diagrams": { folders: [], files: [] },
       "Fixture Output": { folders: ["Journal", "Research"], files: [] },
       "Reference": { folders: [], files: ["Reference/Fixture glossary.md"] },
     };
@@ -315,7 +404,7 @@ export default class StreamlinedUIFixture {
         "/storage/emulated/0/Note/UX Fixture": [{ name: "Notes", kind: "directory" }],
         [root]: [{ name: "Archive", kind: "directory" }, { name: "Extra", kind: "directory" }, { name: "Journal", kind: "directory" }, { name: "Loose", kind: "directory" }, { name: "Research", kind: "directory" }, { name: "Unavailable", kind: "directory" }, { name: "Root notebook.note", kind: "file" }],
         [`${root}/Archive`]: [],
-        [`${root}/Extra`]: [{ name: "New fixture notebook.note", kind: "file" }],
+        [`${root}/Extra`]: [{ name: "New fixture notebook.note", kind: "file" }, { name: "Daily.pdf", kind: "file" }, { name: "Scan.png", kind: "file" }, { name: "Portrait.jpg", kind: "file" }, { name: "Photo.jpeg", kind: "file" }, { name: "Page.webp", kind: "file" }],
         [`${root}/Loose`]: [{ name: "Loose notebook.note", kind: "file" }],
         [journal]: [{ name: "Reflection.note", kind: "file" }, { name: "Weekly.note", kind: "file" }],
         [research]: [{ name: "Reflection.note", kind: "file" }, { name: "Paused.note", kind: "file" }, { name: "Failed.note", kind: "file" }],
@@ -327,8 +416,9 @@ export default class StreamlinedUIFixture {
     const adapter: any = {
       basePath: FIXTURE_PLATFORM === "desktop" ? "C:/UX Fixture" : root,
       async list(path: string) { return copy(mockFolders[path.replace(/^\//, "")] ?? { folders: [], files: [] }); },
-      fs: { async readdir(path: string) { return mockEntries(path); }, async stat(path: string) { return { type: path.toLowerCase().endsWith(".note") ? "file" : "directory" }; } },
+      fs: { async readdir(path: string) { return mockEntries(path); }, async stat(path: string) { return { type: /\.(?:note|pdf|png|jpe?g|webp)$/i.test(path) ? "file" : "directory" }; } },
       getFullPath(path: string) { return `C:/UX Fixture/${path}`; },
+      getResourcePath(path: string) { return `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="480" height="320"><rect width="100%" height="100%" fill="#f6f1e8"/><path d="M30 270 L160 70 L300 240 L450 40" fill="none" stroke="#426c9a" stroke-width="8"/><text x="18" y="305" font-size="18">${path.split("/").at(-1)}</text></svg>`)}`; },
     };
     const workspaceEvents = new Map<string, (...args: any[]) => void>();
     const app: any = {
@@ -374,6 +464,7 @@ export default class StreamlinedUIFixture {
     };
     (window as any).__streamlinedFixtureNotices = [];
     (window as any).__streamlinedListingFailure = "";
+    (window as any).__promptFilesFailure = false;
   }
 }
 

@@ -1,5 +1,14 @@
 # Validation
 
+## 0.18.0 prerelease — 2026-11-30
+
+- Local source validation passes **820 offline unit/mock tests**, TypeScript checking, and the production build from the release tree. Production dependency audit reports no advisories. Packaging tests verify version consistency, rejection of uncommitted trees, the explicit archive allowlist, reproducibility, and SHA-256 checksums.
+- Synthetic Chrome checks pass for Settings layout, the native Settings tab, source selection and format opt-in, Markdown prompt selectors, diagram evidence/cropping, and the Sources/Queue/run-option workflows. Desktop dark/light, narrow desktop, and Nomad-sized views are covered. The current UI suite makes **1,068 assertions** with no browser errors, external requests, or recognition calls. Screenshots were visually inspected; these are browser fixtures, not fresh physical-device acceptance.
+- A real PDF parser/render test verifies identical text, page fingerprints, and PNG output with animation frames suspended. Runtime regressions cover prior-day digest checkpoints, immutable pending digest retries, archived diagram link rebasing and concurrent edits, fresh prompt resolution after completed runs, legacy folder format limits, managed-output admission guards, and stable PDF page links when pages have identical content.
+- The earlier core-features candidate was loaded on desktop and Nomad on 2026-11-22, with source settings, caches, output bytes, credentials, and execution controls checked separately. The Markdown prompt notes and bindings were verified through normal Obsidian Sync. That earlier candidate evidence does not establish that the final 0.18.0 release artifact is installed on either device.
+- This release validation sends no paid recognition or image-generation requests. A full provider-backed workflow on every device and document type is not claimed. Optional Reader, Bridge, Paper, and Sidebar components are separate releases.
+- The published GitHub release records the exact source commit and downloadable artifact checksums. CI results, archive verification, and publication readback are separate gates; consult the release's linked CI run for its outcome.
+
 ## 2026-10-20 shared recognition result hydration — desktop and Nomad
 
 - Exact shared-success hydration for a skipped page is covered by focused runtime tests (4 pass); TypeScript checking and production build pass. Final main bundle SHA-256: `854d5ce46820fef96c1ac6c7679f5b660260f5ced1cfa675b9978785a8949890`.

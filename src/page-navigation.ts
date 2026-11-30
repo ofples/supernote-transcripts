@@ -3,6 +3,7 @@ import type { SharedIO } from "./shared";
 import { notebookIdentityFor } from "./notebook-identity";
 import { PublicationReceipts } from "./publication";
 import { relativeToRule, validateDestination, validateSource } from "./reconcile.mjs";
+import { sourceFormat } from "./source-formats.mjs";
 
 export interface PageNavigationRequest {
   outputPath: string;
@@ -80,10 +81,14 @@ export async function resolveNotePages(requests: PageNavigationRequest[], option
   if (!isManagedTranscript(text)) throw Error("Page links are available in generated Supernote transcripts.");
   const state = await sourceForTranscript(request, options, text);
   const path = validateSource(state.source, options.platform ?? "nomad");
-  if (!/\.note$/i.test(path)) throw Error("The original source is not a Supernote notebook.");
+  const format = sourceFormat(path, options.platform ?? "nomad");
+  if (!format || (state.documentFormat ? format !== state.documentFormat : format !== "supernote"))
+    throw Error("The original document format is unavailable on this device.");
   let opened;
   try { opened = await options.reader.open(path); }
-  catch { throw Error("The original notebook could not be read. Check that it still exists in the Supernote Note folder."); }
+  catch { throw Error(format === "supernote"
+    ? "The original notebook could not be read. Check that it still exists in the Supernote Note folder."
+    : "The original document could not be read. Check that it still exists at the selected location."); }
   try {
     const pages = opened.descriptor.pages;
     const targets: NotePageTarget[] = [];
@@ -92,7 +97,11 @@ export async function resolveNotePages(requests: PageNavigationRequest[], option
       if (matches.length !== 1)
         throw Error("This page was removed or its identity changed. Open the original notebook or refresh its transcript.");
       const page = matches[0];
-      if (!page.id.startsWith("native:") && pages.filter(other => other.fingerprint === page.fingerprint).length > 1)
+      if (state.documentFormat && !(state.publishedPages ?? state.desired)
+        .some(saved => saved.id === page.id && saved.fingerprint === page.fingerprint))
+        throw Error("This document page changed after publication. Update the transcript before opening its source.");
+      const stablePdfReference = format === "pdf" && /^pdf:\d+:\d+$/.test(page.id);
+      if (!page.id.startsWith("native:") && !stablePdfReference && pages.filter(other => other.fingerprint === page.fingerprint).length > 1)
         throw Error("Several pages have identical content, so this reference is ambiguous. Open the original notebook to choose the page.");
       targets.push({ path, page: page.number, pageId: page.id,
         ...(opened.descriptor.fileId ? { fileId: opened.descriptor.fileId } : {}) });

@@ -26,7 +26,8 @@ await build({
         build.onResolve({ filter: /^\.\/reader$/ }, (args) => args.importer.endsWith("runtime.ts") ? ({
           path: `${directory}tests/mock-reader.mjs`,
         }) : undefined);
-        build.onResolve({ filter: /^\.\/desktop-reader$/ }, () => ({path: `${directory}tests/mock-reader.mjs`}));
+        build.onResolve({ filter: /^\.\/pdf-reader$/ }, () => ({path:"fixture-pdf-reader",external:true}));
+        build.onResolve({ filter: /^\.\/desktop-reader$/ }, () => ({path:`${directory}tests/mock-reader.mjs`}));
         build.onResolve({ filter: /^\.\/ui$/ }, () => ({
           path: `${directory}tests/mock-ui.mjs`,
         }));
@@ -55,7 +56,8 @@ const answer=(text,request)=>{
   if(!structured){const pages=requestedPages(request);structured=JSON.stringify({pages:(pages.length?pages:[1]).map(number=>({number,text,joinPrevious:false}))});}
   return {status:200,json:{status:"completed",output:[{type:"message",content:[{type:"output_text",text:structured}]}]}};
 };
-function fixture(count = 3) {
+function fixture(count = 3, options = {}) {
+  const richVault = options.richVault === true;
   globalThis.__desktop=false;
   globalThis.__tokenCount = undefined;
   globalThis.__omitUsage = false;
@@ -96,6 +98,10 @@ function fixture(count = 3) {
     },
     workspace: { onLayoutReady: () => {}, openLinkText: async () => {} },
   };
+  if(richVault){
+    adapter.readBinary=async p=>{if(!files.has(p))throw Error("missing");return files.get(p);};
+    app.vault.createBinary=async(p,data)=>{if(files.has(p))throw Error("Destination already exists");files.set(p,new Uint8Array(data));};
+  }
   const plugin = new Runtime(app);
   plugin.config = {
     version: 1,
@@ -267,6 +273,136 @@ test("a rejected source settings save rolls back registration", async () => {
   assert.equal(f.plugin.config.rules.some(rule => rule.source === selection.path), false);
   assert.equal(f.app.data.config.rules.some(rule => rule.source === selection.path), false);
   assert.equal(f.calls.length, 0);
+});
+
+test("a registered desktop PDF publishes selectable text with AI off and leaves only scans queued across restart", async () => {
+  const f = fixture(2);
+  globalThis.__desktop = true;
+  const path = "C:/Documents/Field.pdf";
+  const pages = [{id:"pdf:2:0",number:1,fingerprint:"typed"}, {id:"pdf:3:0",number:2,fingerprint:"scan"}];
+  f.plugin.config.rules = [];
+  f.reader.list = async () => [{path,size:100,mtime:1}];
+  f.reader.documentFormat = name => name === path ? "pdf" : undefined;
+  f.reader.supportsDocument = name => name === path;
+  f.reader.open = async () => ({
+    descriptor:{path,revision:"1:100",pages,width:800,height:600},
+    render:async () => { throw Error("Cannot render a scan with AI off"); },
+    readText:async page => page === 1 ? "Selectable text <tag> ![[embed]]" : undefined,
+    close() {},
+  });
+  await f.plugin.onload();
+  f.plugin.aiEnabled = false;
+  await f.plugin.registerSource({path,kind:"file"});
+  await f.plugin.requestRecognitionNow({source:path});
+  const saved = f.plugin.store.notebooks[path];
+  assert.equal(saved.documentFormat,"pdf");
+  assert.equal(saved.status,"queued");
+  assert.match(saved.error,/no selectable text/);
+  assert.deepEqual(Object.keys(saved.pages),["pdf:2:0"]);
+  assert.match(f.files.get(saved.output), /Selectable text &lt;tag&gt;/);
+  assert.ok(f.files.get(saved.output).includes("!\\[\\[embed\\]\\]"));
+  assert.equal(f.calls.length,0);
+  const restarted = new Runtime(f.app);
+  restarted.reader = () => f.reader;
+  await restarted.onload();
+  assert.equal(restarted.store.notebooks[path].pages["pdf:2:0"].text,saved.pages["pdf:2:0"].text);
+  assert.equal(restarted.store.notebooks[path].documentFormat,"pdf");
+});
+
+test("desktop folder scans keep legacy files note-only and never admit plugin output or attachment images", async () => {
+  const f = fixture(1);
+  globalThis.__desktop = true;
+  const root = "C:/Vault", note = `${root}/Inbox/One.note`, pdf = `${root}/Inbox/Guide.pdf`, photo = `${root}/Inbox/Photo.jpg`;
+  const managed = [`${root}/_supernote/Private.pdf`, `${root}/Mirror/picture.png`, `${root}/Pictures/picture.webp`,
+    `${root}/Old Pictures/diagram-${"a".repeat(24)}.png`];
+  f.app.vault.adapter.getBasePath = () => root;
+  f.plugin.config.rules[0].source = root;
+  f.plugin.config.diagramAttachmentsFolder = "Pictures";
+  f.reader.documentFormat = path => path.endsWith(".note") ? "supernote" : path.endsWith(".pdf") ? "pdf" : "image";
+  f.reader.supportsDocument = path => [note,pdf,photo,...managed].includes(path);
+  f.reader.list = async path => (path === root ? [note,pdf,photo,...managed] : [path]).map(path => ({path,size:20,mtime:1}));
+  f.reader.open = async path => ({descriptor:{path,revision:"1:100",pages:[{id:"native:1",number:1,fingerprint:path}],width:100,height:100},
+    render:async()=>"image:1",close(){}});
+
+  await f.plugin.update();
+  assert.deepEqual(Object.keys(f.plugin.store.notebooks),[note]);
+  assert.equal(f.calls.length,1);
+  await assert.rejects(f.plugin.registerSource({path:managed[2],kind:"file"}),/support and output folders/);
+  await runSelected(f.plugin,{path:pdf,kind:"file"});
+  assert.equal(f.plugin.store.notebooks[pdf].oneTime?.profileId,"general");
+  assert.equal(f.calls.length,2);
+  await f.plugin.update();
+  assert.equal(f.plugin.store.notebooks[pdf].status,"current");
+  assert.equal(f.plugin.store.notebooks[photo],undefined);
+
+  f.plugin.config.rules[0].includeDocuments = true;
+  await f.plugin.saveConfig();
+  await f.plugin.update();
+  assert.deepEqual(Object.keys(f.plugin.store.notebooks).sort(),[note,pdf,photo].sort());
+  assert.equal(f.plugin.store.notebooks[photo].documentFormat,"image");
+  assert.equal(f.calls.length,3);
+});
+
+test("daily digest uses the saved transcript in the vault and survives a plugin restart", async () => {
+  const f = fixture(1);
+  await f.plugin.onload();
+  await f.plugin.update();
+  const original = f.plugin.store.notebooks[source];
+  const dateBefore = days => {
+    const date = new Date();
+    date.setDate(date.getDate()-days);
+    date.setHours(12,0,0,0);
+    return date;
+  };
+  const day = date => [date.getFullYear(), String(date.getMonth()+1).padStart(2,"0"), String(date.getDate()).padStart(2,"0")].join("-");
+  original.lastSaved = dateBefore(1).toISOString();
+  f.app.vault.getFileByPath = path => f.files.has(path) ? {path} : null;
+  await f.plugin.persist();
+  localStorage.setItem("nomad-transcripts:Test:daily-digest-v1", JSON.stringify({
+    version:1,enabledAt:dateBefore(2).toISOString(),processedThrough:day(dateBefore(2)),
+  }));
+  f.plugin.config.dailyDigest = {enabled:true,folder:"Digests",hour:0};
+  await f.plugin.saveConfig();
+  await f.plugin.retryDailyDigest();
+  const target = `Digests/${day(dateBefore(1))}.md`;
+  const generated = f.files.get(target);
+  assert.match(generated,/Mirror\/a\.md/);
+  assert.match(generated,/text 1/);
+  const restarted = new Runtime(f.app);
+  restarted.reader = () => f.reader;
+  await restarted.onload();
+  f.files.set(target, generated + "\nMy reply.");
+  await restarted.retryDailyDigest();
+  assert.equal(f.files.get(target), generated + "\nMy reply.");
+  assert.equal(f.calls.length,1);
+});
+
+test("daily digest retains yesterday's exact publication excerpt when a transcript changes before the digest runs", async t => {
+  const f = fixture(1);
+  const first = new Date(2026, 7, 12, 14), second = new Date(2026, 7, 13, 2);
+  t.mock.timers.enable({apis:["Date"], now:first});
+  f.app.vault.getFileByPath = path => f.files.has(path) ? {path} : null;
+  await f.plugin.onload();
+  f.plugin.config.dailyDigest = {enabled:true,folder:"Digests",hour:7};
+  await f.plugin.saveConfig();
+  await f.plugin.update();
+  const yesterday = f.plugin.store.notebooks[source].publishedHash;
+  t.mock.timers.setTime(second.getTime());
+  f.change([{id:"native:1",number:1,fingerprint:"today"}]);
+  globalThis.__response = async request => answer("Today's replacement",JSON.parse(request.body));
+  await f.plugin.update();
+  assert.notEqual(f.plugin.store.notebooks[source].publishedHash,yesterday);
+  assert.equal(f.plugin.store.notebooks[source].digestPublications["2026-08-12"].contentHash,yesterday);
+
+  const restarted = new Runtime(f.app);
+  restarted.reader = () => f.reader;
+  await restarted.onload();
+  await restarted.retryDailyDigest();
+  const digest = f.files.get("Digests/2026-08-12.md");
+  assert.match(digest,/Mirror\/a\.md/);
+  assert.match(digest,/text 1/);
+  assert.doesNotMatch(digest,/Today's replacement/);
+  assert.equal(f.files.has("Digests/2026-08-13.md"),false);
 });
 
 test("source registration survives a save error reported after its settings were committed", async () => {
@@ -4496,4 +4632,332 @@ test("archived notebooks follow support relocation while ordinary transcript des
   assert.equal(f.plugin.config.rules[0].output,"Mirror");
   assert.equal(f.files.get(state.output),"archived transcript");assert.equal(JSON.stringify(state.pages),pages);
   assert.doesNotThrow(()=>f.plugin.assertStateReady());
+});
+
+function promptNote(path,kind,text,id=`${kind}-prompt`){
+  return `---\nsupernote_prompt: 1\nkind: ${kind}\nid: ${id}\n---\n${text}`;
+}
+const validDiagramCrop="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/pWQAAAAASUVORK5CYII=";
+function diagramResponse(f,regions){
+  globalThis.__response=async request=>{
+    const body=JSON.parse(request.body);f.calls.push(body);
+    const pages=requestedPages(body).map(number=>({number,text:regions.text??"Before {{diagram:d1}} after",joinPrevious:false,diagrams:regions.items}));
+    return answer(JSON.stringify({pages}),body);
+  };
+}
+async function extractedDiagramFixture(regions=[{id:"d1",bounds:[0.1,0.1,0.4,0.4]}]){
+  const f=fixture(1,{richVault:true});f.plugin.config.diagrams={mode:"extract"};f.plugin.cropDiagramImage=async()=>validDiagramCrop;
+  diagramResponse(f,{items:regions});await f.plugin.saveConfig();await f.plugin.update();return f;
+}
+async function generatedDiagramFixture({failImage=false,shared=false,imageLimit=10}={}){
+  const f=fixture(1,{richVault:true});f.plugin.config.diagrams={mode:"generate"};f.plugin.cropDiagramImage=async()=>validDiagramCrop;
+  f.change([{id:"native:1",number:1,fingerprint:"a".repeat(64)}]);
+  if(shared)sharing(f,"diagram-journal-first-device");
+  f.plugin.diagramImageApiKey="fake-image-key";
+  f.plugin.saveDiagramImageSettings({...f.plugin.diagramImageSettings,dailyLimit:imageLimit});
+  let imageCalls=0,originalPublishedBeforeCall=false,journalBeforeCall=false;
+  globalThis.__response=async request=>{
+    if(request.url?.endsWith("/images/edits")){
+      imageCalls++;
+      const state=f.plugin.store.notebooks[source],entry=f.plugin.diagramEntries(source)[0];
+      originalPublishedBeforeCall=!!entry?.originalPath&&f.files.get(entry.originalPath) instanceof Uint8Array&&typeof f.files.get(state.output)==="string"&&f.files.get(state.output).includes(entry.originalPath.split("/").at(-1));
+      journalBeforeCall=[...f.files].some(([path,text])=>path.endsWith(".md")&&typeof text==="string"&&text.startsWith("<!-- nomad-transcripts-diagram-job-v1 -->"));
+      if(failImage)throw Error("Image response was lost after dispatch");
+      return {status:200,json:{data:[{b64_json:"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/pWQAAAAASUVORK5CYII="}]}};
+    }
+    const body=JSON.parse(request.body);f.calls.push(body);
+    return answer(JSON.stringify({pages:requestedPages(body).map(number=>({number,text:"Before {{diagram:d1}} after",joinPrevious:false,diagrams:[{id:"d1",bounds:[0.1,0.1,0.4,0.4]}]}))}),body);
+  };
+  await f.plugin.saveConfig();await f.plugin.update();
+  return {f,get imageCalls(){return imageCalls;},get originalPublishedBeforeCall(){return originalPublishedBeforeCall;},get journalBeforeCall(){return journalBeforeCall;}};
+}
+
+test("global and source Markdown recognition prompts resolve with source precedence and save provenance",async()=>{
+  const f=fixture(1),globalPath="_supernote/Prompts/Global recognition.md",sourcePath="_supernote/Prompts/Source recognition.md";
+  f.files.set(globalPath,promptNote(globalPath,"recognition","Global rule only.","global-recognition"));
+  f.files.set(sourcePath,promptNote(sourcePath,"recognition","Source rule wins.","source-recognition"));
+  f.plugin.config.promptFolder="_supernote/Prompts";
+  f.plugin.config.promptFiles={recognition:{path:globalPath,id:"global-recognition"}};
+  f.plugin.config.rules[0].promptFiles={recognition:{path:sourcePath,id:"source-recognition"}};
+  await f.plugin.saveConfig();await f.plugin.update();
+  assert.match(f.calls[0].input[0].content.find(item=>item.type==="input_text").text,/Source rule wins\./);
+  assert.doesNotMatch(f.calls[0].input[0].content.find(item=>item.type==="input_text").text,/Global rule only\./);
+  let state=f.plugin.store.notebooks[source],provenance=state.pages["native:1"].recognition.promptFile;
+  assert.equal(provenance.path,sourcePath);assert.match(provenance.hash,/^[a-f0-9]{64}$/);
+  assert.equal([...f.files].some(([path,text])=>path.endsWith(`/Prompt Snapshots/${provenance.hash}.md`)&&text.includes("Source rule wins.")),true);
+
+  const fallback=fixture(1);fallback.plugin.config.promptFolder="_supernote/Prompts";
+  fallback.plugin.config.promptFiles={recognition:{path:globalPath,id:"global-recognition"}};
+  fallback.files.set(globalPath,promptNote(globalPath,"recognition","Global rule only.","global-recognition"));
+  await fallback.plugin.saveConfig();await fallback.plugin.update();
+  assert.match(fallback.calls[0].input[0].content.find(item=>item.type==="input_text").text,/Global rule only\./);
+  state=fallback.plugin.store.notebooks[source];provenance=state.pages["native:1"].recognition.promptFile;
+  assert.equal(provenance.path,globalPath);
+});
+
+test("explicit scoped transcription prompt is pinned to its run and archived",async()=>{
+  const f=fixture(1),path="_supernote/Prompts/Selected cleanup.md";
+  f.plugin.config.rules=[];f.plugin.config.promptFolder="_supernote/Prompts";
+  f.files.set(path,promptNote(path,"recognition","Use the explicit run instructions.","selected-run"));
+  await f.plugin.onload();
+  await runSelected(f.plugin,{path:source,kind:"file"},{output:"Scoped run",promptFile:{path,id:"selected-run"}});
+  const requestText=f.calls[0].input[0].content.find(item=>item.type==="input_text").text;
+  assert.match(requestText,/Use the explicit run instructions\./);
+  const state=f.plugin.store.notebooks[source],saved=state.pages["native:1"].recognition.promptFile;
+  assert.equal(saved.path,path);assert.match(saved.hash,/^[a-f0-9]{64}$/);
+  assert.equal(state.promptRun,undefined);
+  assert.equal([...f.files].some(([path,text])=>path.endsWith(`/Prompt Snapshots/${saved.hash}.md`)&&text.includes("Use the explicit run instructions.")),true);
+});
+
+test("recognition retry after restart uses its exact saved prompt snapshot after note edit and move",async()=>{
+  const f=fixture(1),oldPath="_supernote/Prompts/Original.md",newPath="_supernote/Prompts/renamed/Original.md";
+  f.plugin.config.promptFolder="_supernote/Prompts";f.plugin.config.rules[0].promptFiles={recognition:{path:oldPath,id:"stable-recognition"}};
+  f.files.set(oldPath,promptNote(oldPath,"recognition","Original immutable text.","stable-recognition"));
+  const usual=globalThis.__response;let calls=0;
+  globalThis.__response=async request=>{const body=JSON.parse(request.body);f.calls.push(body);if(calls++===0)throw Error("Temporary provider failure");return answer("Recovered page",body);};
+  await runSelected(f.plugin,{path:source,kind:"file"});
+  const failed=f.plugin.store.notebooks[source];assert.equal(failed.promptRun.profile.prompt,"Original immutable text.");
+  f.files.set(newPath,promptNote(newPath,"recognition","Edited content must not replace the admitted run.","stable-recognition"));f.files.delete(oldPath);
+  f.plugin.config.rules[0].promptFiles.recognition.path=newPath;await f.plugin.saveConfig();
+  const restarted=new Runtime(f.app);restarted.reader=()=>f.reader;await restarted.onload();
+  assert.equal(restarted.store.notebooks[source].promptRun.profile.prompt,"Original immutable text.");
+  await restarted.retryPage(source,"native:1");await restarted.resumeNotebook(source);
+  assert.equal(f.calls.length,2);
+  const recoveredText=f.calls.at(-1).input[0].content.find(item=>item.type==="input_text").text;
+  assert.match(recoveredText,/Original immutable text\./);
+  assert.doesNotMatch(recoveredText,/Edited content must not replace/);
+  assert.equal(restarted.store.notebooks[source].pages["native:1"].recognition.promptFile?.path,oldPath);
+  assert.equal(restarted.store.notebooks[source].promptRun,undefined);
+  f.change([{id:"native:1",number:1,fingerprint:"new-ink"}]);
+  await restarted.update();
+  assert.equal(f.calls.length,3);
+  const freshText=f.calls.at(-1).input[0].content.find(item=>item.type==="input_text").text;
+  assert.match(freshText,/Edited content must not replace/);
+  assert.doesNotMatch(freshText,/Original immutable text/);
+  assert.equal(restarted.store.notebooks[source].pages["native:1"].recognition.promptFile?.path,newPath);
+  globalThis.__response=usual;
+});
+
+test("cleanup uses explicit, source and global Markdown file prompts with durable provenance",async()=>{
+  for(const mode of ["explicit","source","global"]){
+    const f=await populatedCleanupFixture(1),globalPath="_supernote/Prompts/Global cleanup.md",sourcePath="_supernote/Prompts/Source cleanup.md",explicitPath="_supernote/Prompts/Explicit cleanup.md";
+    f.plugin.config.promptFolder="_supernote/Prompts";
+    f.files.set(globalPath,promptNote(globalPath,"cleanup","Global cleanup rules.","global-clean"));
+    f.files.set(sourcePath,promptNote(sourcePath,"cleanup","Source cleanup rules.","source-clean"));
+    f.files.set(explicitPath,promptNote(explicitPath,"cleanup","Explicit cleanup rules.","explicit-clean"));
+    if(mode!=="global")f.plugin.config.rules[0].promptFiles={cleanup:{path:sourcePath,id:"source-clean"}};
+    if(mode==="global"||mode==="explicit")f.plugin.config.promptFiles={cleanup:{path:globalPath,id:"global-clean"}};
+    cleanupResponse(f);await f.plugin.cleanupDocument(source,mode==="explicit"?{promptFile:{path:explicitPath,id:"explicit-clean"}}:{});
+    const request=f.calls.at(-1),text=request.input[0].content.find(item=>item.type==="input_text").text;
+    const expected=mode==="explicit"?"Explicit cleanup rules.":mode==="source"?"Source cleanup rules.":"Global cleanup rules.";
+    assert.match(text,new RegExp(expected.replace(/[.*+?^${}()|[\]\\]/g,"\\$&")));
+    assert.equal(f.plugin.store.notebooks[source].cleanup.promptFile.path,mode==="explicit"?explicitPath:mode==="source"?sourcePath:globalPath);
+  }
+});
+
+test("diagram extraction saves the original crop, replaces matching tokens, and preserves text on bad regions",async()=>{
+  const f=await extractedDiagramFixture(),state=f.plugin.store.notebooks[source],page=state.pages["native:1"],diagram=page.recognition.diagrams[0];
+  assert.ok(diagram.originalPath);assert.ok(f.files.get(diagram.originalPath) instanceof Uint8Array);
+  assert.match(page.text,/Before !\[/);assert.match(page.text,/ after/);assert.doesNotMatch(page.text,/\{\{diagram:d1\}\}/);
+  assert.match(f.files.get(state.output),/Diagram/);
+
+  const bad=await extractedDiagramFixture([{id:"d1",bounds:[0.8,0.8,0.4,0.4]}]);
+  const failed=bad.plugin.store.notebooks[source].pages["native:1"];
+  assert.match(failed.text,/Before \[Diagram extraction needs attention\.\] after/);
+  assert.match(failed.recognition.diagramIssue,/locations|invalid/i);
+  assert.equal(bad.files.get("Mirror/a.md").includes("Before"),true);
+});
+
+test("archiving a missing source keeps its diagram links valid and safely restores them when the source returns", async () => {
+  const f = await extractedDiagramFixture();
+  const output = "Mirror/a.md", before = f.files.get(output);
+  const original = f.plugin.diagramEntries(source)[0].originalPath;
+  const attachmentTarget = (path, markdown) => new URL(markdown.match(/!\[Diagram\]\(([^)]+)\)/)[1], `https://vault.invalid/${path}`).pathname;
+  assert.equal(decodeURI(attachmentTarget(output,before)),`/${original}`);
+  f.missing();
+  await f.plugin.update();
+  const archived = f.plugin.store.notebooks[source];
+  assert.equal(archived.status,"missing");
+  const markdown = f.files.get(archived.output);
+  assert.notEqual(markdown,before);
+  assert.equal(decodeURI(attachmentTarget(archived.output,markdown)),`/${original}`);
+  assert.equal(await sharedHash(markdown),archived.publishedHash);
+
+  f.restore();
+  await f.plugin.update();
+  assert.equal(f.plugin.store.notebooks[source].status,"current");
+  assert.equal(f.files.get(output),before);
+  assert.equal(f.calls.length,1);
+});
+
+test("archiving a diagram transcript rolls back the move if a concurrent edit prevents rebasing its links", async () => {
+  const f = await extractedDiagramFixture();
+  const output = "Mirror/a.md", changed = f.files.get(output) + "\nKeep my edit.\n";
+  const adapter = f.app.vault.adapter, rename = adapter.rename;
+  let destination;
+  adapter.rename = async (from,to) => {
+    await rename(from,to);
+    if (from === output) { destination=to; f.files.set(to,changed); }
+  };
+  f.missing();
+  await f.plugin.update();
+  assert.match(destination,/_supernote\/Archive\//);
+  assert.equal(f.plugin.store.notebooks[source].status,"conflict");
+  assert.equal(f.plugin.store.notebooks[source].output,output);
+  assert.equal(f.files.get(output),changed);
+  assert.equal(f.files.has(destination),false);
+  assert.equal(f.calls.length,1);
+});
+
+test("generation persists billing intent after publishing the original, uncertainty cannot auto-resubmit, crop adjustment avoids provider",async()=>{
+  const f=await extractedDiagramFixture(),state=f.plugin.store.notebooks[source],record=state.pages["native:1"].recognition.diagrams[0];
+  let imageCalls=0,sawIntent=false;
+  f.plugin.diagramImageApiKey="fake-image-key";
+  globalThis.__response=async request=>{
+    if(request.url?.endsWith("/images/edits")){
+      imageCalls++;const current=f.plugin.store.notebooks[source],jobs=Object.values(f.plugin.store.diagramJobs??{});
+      sawIntent=jobs.some(job=>job.status==="calling")&&f.files.get(record.originalPath) instanceof Uint8Array&&f.files.get(current.output).includes(record.originalPath.split("/").pop());
+      if(imageCalls===1)throw Error("Connection lost after request dispatch");
+      return {status:200,json:{data:[{b64_json:"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/pWQAAAAASUVORK5CYII="}]}};
+    }
+    const body=JSON.parse(request.body);f.calls.push(body);return answer(`text ${f.calls.length}`,body);
+  };
+  await f.plugin.retryDiagram(source,"native:1","d1");
+  assert.equal(imageCalls,1);assert.equal(sawIntent,true);
+  const current=f.plugin.store.notebooks[source],issue=f.plugin.diagramEntries(source)[0].issue;
+  assert.match(issue,/may already be billed|Connection lost/i);
+  const restarted=new Runtime(f.app);restarted.reader=()=>f.reader;await restarted.onload();await restarted.update();
+  assert.equal(imageCalls,1,"restart update must not automatically repeat an uncertain image call");
+  const callsBeforeCrop=imageCalls,rawBefore=structuredClone(restarted.store.notebooks[source].pages);
+  restarted.cropDiagramImage=async()=>validDiagramCrop;
+  await restarted.adjustDiagramCrop(source,"native:1","d1",[0.2,0.2,0.3,0.3]);
+  assert.equal(imageCalls,callsBeforeCrop,"crop adjustment must stay local");
+  assert.deepEqual(restarted.store.notebooks[source].pages,rawBefore);
+  restarted.diagramImageApiKey="fake-image-key";
+  globalThis.__response=async request=>request.url?.endsWith("/images/edits")
+    ?(imageCalls++,{status:200,json:{data:[{b64_json:"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/pWQAAAAASUVORK5CYII="}]}})
+    :answer("text",JSON.parse(request.body));
+  await restarted.retryDiagram(source,"native:1","d1");
+  const generated=restarted.diagramEntries(source)[0];assert.ok(generated.generatedPath);assert.equal(imageCalls,2,"one explicit retry should make one additional image request");
+  const rawPages=structuredClone(restarted.store.notebooks[source].pages);
+  await restarted.selectDiagramVersion(source,"native:1","d1","generated");
+  assert.deepEqual(restarted.store.notebooks[source].pages,rawPages);
+  assert.equal(restarted.diagramEntries(source)[0].selected,"generated");
+});
+
+test("automatic diagram generation publishes the original before one paid image attempt and keeps it on failure",async()=>{
+  const run=await generatedDiagramFixture({failImage:true}),{f}=run,state=f.plugin.store.notebooks[source],diagram=f.plugin.diagramEntries(source)[0];
+  assert.equal(run.imageCalls,1);assert.equal(run.originalPublishedBeforeCall,true);
+  assert.ok(f.files.get(diagram.originalPath) instanceof Uint8Array);
+  assert.match(f.files.get(state.output),/Before !\[/);
+  assert.match(diagram.issue,/Image response was lost after dispatch/);
+  assert.equal(state.pages["native:1"].recognition.diagrams[0].generatedPath,undefined);
+  const restarted=new Runtime(f.app);restarted.reader=()=>f.reader;await restarted.onload();await restarted.update();
+  assert.equal(run.imageCalls,1,"an uncertain automatic generation must not retry after restart");
+});
+
+test("generated image selection rejects a corrupt asset hash",async()=>{
+  const run=await generatedDiagramFixture(),{f}=run,state=f.plugin.store.notebooks[source],record=f.plugin.diagramEntries(source)[0];
+  assert.equal(run.imageCalls,1);assert.ok(record.generatedPath);
+  const raw=structuredClone(state.pages);f.files.set(record.generatedPath,new Uint8Array([0,1,2,3]));
+  await assert.rejects(f.plugin.selectDiagramVersion(source,"native:1","d1","generated"),/changed or is damaged/i);
+  assert.deepEqual(f.plugin.store.notebooks[source].pages,raw);
+  assert.equal(f.plugin.diagramEntries(source)[0].selected,"original");
+});
+
+test("cleanup with a selected Markdown prompt preserves the diagram block",async()=>{
+  const f=await extractedDiagramFixture(),state=f.plugin.store.notebooks[source],path="_supernote/Prompts/Cleanup with diagrams.md";
+  enableCleanupApi(f);f.plugin.config.promptFolder="_supernote/Prompts";
+  f.plugin.config.promptFiles={cleanup:{path,id:"diagram-cleanup"}};
+  f.files.set(path,promptNote(path,"cleanup","Preserve every diagram box and its labels.","diagram-cleanup"));
+  const originalPages=structuredClone(state.pages),pageText=state.pages["native:1"].text;
+  globalThis.__response=async request=>{
+    const body=JSON.parse(request.body);f.calls.push(body);
+    const pages=state.desired.map(page=>({number:page.number,text:pageText.replace("Before","Cleaned before"),joinPrevious:false}));
+    return answer(JSON.stringify({pages}),body);
+  };
+  await f.plugin.cleanupDocument(source,{promptFile:{path,id:"diagram-cleanup"}});
+  const request=f.calls.at(-1).input[0].content.find(item=>item.type==="input_text").text;
+  assert.match(request,/Preserve every diagram box and its labels\./);
+  assert.equal(f.plugin.store.notebooks[source].cleanup.promptFile.path,path);
+  assert.deepEqual(f.plugin.store.notebooks[source].pages,originalPages);
+  assert.match(f.files.get(state.output),/Cleaned before !\[/);
+  assert.match(f.files.get(state.output),/after/);
+});
+
+test("nested cleanup copies rebase original and generated diagram links",async()=>{
+  const f=await extractedDiagramFixture(),state=f.plugin.store.notebooks[source],pageText=state.pages["native:1"].text;
+  enableCleanupApi(f);cleanupResponse(f,()=>pageText);
+  const original=f.files.get(state.output),diagram=f.plugin.diagramEntries(source)[0];
+  await f.plugin.cleanupDocument(source,{saveCopy:true,copyPath:"Mirror/Nested/Cleaned/a.md"});
+  const copy=f.files.get("Mirror/Nested/Cleaned/a.md");
+  assert.equal(f.files.get(state.output),original);
+  assert.match(copy,/\.\.\/\.\.\/\.\.\/Supernote%20Transcripts\/Attachments\/diagram-/);
+  assert.ok(copy.includes(diagram.originalPath.split("/").at(-1)));
+  assert.doesNotMatch(copy,/\]\(\.\.\/Supernote%20Transcripts\/Attachments\/diagram-/);
+});
+
+test("restore brings back diagram presentation overrides without changing raw page results",async()=>{
+  const run=await generatedDiagramFixture(),{f}=run;
+  await f.plugin.selectDiagramVersion(source,"native:1","d1","generated");
+  const generatedState=f.plugin.store.notebooks[source];await f.plugin.savePrevious(generatedState,f.files.get(generatedState.output));
+  await f.plugin.selectDiagramVersion(source,"native:1","d1","original");
+  const beforeRestore=structuredClone(f.plugin.store.notebooks[source].pages);
+  await f.plugin.restoreLastVersion(source);
+  const state=f.plugin.store.notebooks[source];
+  assert.deepEqual(state.pages,beforeRestore);
+  assert.equal(f.plugin.diagramEntries(source)[0].selected,"generated");
+  assert.ok(f.plugin.diagramEntries(source)[0].generatedPath);
+});
+
+test("shared image journal preserves uncertain intent and prompt across devices before explicit retry",async()=>{
+  const run=await generatedDiagramFixture({failImage:true,shared:true}),{f}=run,state=f.plugin.store.notebooks[source];
+  assert.equal(run.imageCalls,1);assert.equal(run.originalPublishedBeforeCall,true);assert.equal(run.journalBeforeCall,true);
+  const job=Object.values(f.plugin.store.diagramJobs??{})[0];assert.ok(job);assert.equal(job.status,"manual_retry");
+  const originalPath=f.plugin.diagramEntries(source)[0].originalPath,originalBytes=structuredClone(f.files.get(originalPath));
+  const journalFiles=[...f.files].filter(([path,text])=>path.endsWith(".md")&&typeof text==="string"&&text.startsWith("<!-- nomad-transcripts-diagram-job-v1 -->"));
+  assert.ok(journalFiles.length>=2,"calling intent and uncertain response should be separate immutable journal records");
+  assert.ok(journalFiles.every(([,body])=>body.includes("Preserve every label")));
+  f.plugin.store.diagramJobs={};delete state.diagramOverrides;await f.plugin.persist();
+  const second=new Runtime(f.app);second.reader=()=>f.reader;await second.onload();sharing({plugin:second,app:f.app,files:f.files},"diagram-journal-second-device");
+  await second.update();
+  assert.equal(run.imageCalls,1,"a restarted device must not automatically resubmit the shared uncertain job");
+  assert.ok(second.store.diagramJobs[Object.keys(second.store.diagramJobs)[0]]?.prompt);
+  globalThis.__response=async request=>{
+    if(request.url?.endsWith("/images/edits")){
+      run.f.files.set("__second-image-call",String((Number(run.f.files.get("__second-image-call"))||0)+1));
+      return {status:200,json:{data:[{b64_json:"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/pWQAAAAASUVORK5CYII="}]}};
+    }
+    return answer("ignored",JSON.parse(request.body));
+  };
+  await second.retryDiagram(source,"native:1","d1");
+  assert.equal(Number(f.files.get("__second-image-call")),1);
+  assert.deepEqual(f.files.get(originalPath),originalBytes,"image refinement must leave the original crop bytes unchanged");
+  assert.ok(second.diagramEntries(source)[0].generatedPath);
+});
+
+test("crop changes preserve an edited generated-image link and its coherent saved selection",async()=>{
+  const run=await generatedDiagramFixture(),{f}=run;
+  await f.plugin.selectDiagramVersion(source,"native:1","d1","generated");
+  const state=f.plugin.store.notebooks[source],prior=f.plugin.diagramEntries(source)[0];
+  const userText=f.files.get(state.output).replace("![Diagram]","![My edited diagram caption]");
+  f.files.set(state.output,userText);const calls=run.imageCalls,raw=structuredClone(state.pages);
+  f.plugin.cropDiagramImage=async()=>validDiagramCrop;
+  await f.plugin.adjustDiagramCrop(source,"native:1","d1",[0.1,0.1,0.4,0.4]);
+  const current=f.plugin.diagramEntries(source)[0];
+  assert.equal(run.imageCalls,calls);assert.equal(f.files.get(state.output),userText);
+  assert.equal(current.selected,"generated");assert.equal(current.generatedPath,prior.generatedPath);
+  assert.equal(current.originalHash,prior.originalHash);assert.match(current.issue,/link was edited/);
+  assert.deepEqual(f.plugin.store.notebooks[source].pages,raw);
+  validateStateSnapshot({generation:0,store:f.plugin.store});
+});
+
+test("Update resumes diagrams waiting for an image limit without re-recognizing cached pages",async()=>{
+  const run=await generatedDiagramFixture({imageLimit:0}),{f}=run;
+  assert.equal(run.imageCalls,0);assert.equal(f.plugin.diagramEntries(source)[0].generationPending,true);
+  const recognitionCalls=f.calls.length;
+  f.plugin.saveDiagramImageSettings({...f.plugin.diagramImageSettings,dailyLimit:1});await f.plugin.saveConfig();
+  await f.plugin.update();
+  assert.equal(run.imageCalls,1);assert.equal(f.calls.length,recognitionCalls);
+  assert.ok(f.plugin.diagramEntries(source)[0].generatedPath);assert.equal(f.plugin.diagramEntries(source)[0].issue,undefined);
 });

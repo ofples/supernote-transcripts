@@ -145,3 +145,20 @@ test("durable source issues surface without notebook states and sanitize unsafe 
   assert.equal(paused.status, "Paused · 2 issues");
   assert.doesNotMatch(log.copyText(), /C:\\private|secret|PRIVATE|payload|Books|Archive/);
 });
+
+test("current diagram extraction and crop issues surface as safe actionable attention", () => {
+  const state = notebook("C:/private/Diagrams.note", 2, 3);
+  state.pages.p0.recognition = { diagramExtractionVersion: 1 };
+  state.pages.p1.recognition = { diagramIssue: "PRIVATE crop failure at C:/private/raw image" };
+  state.diagramOverrides = {
+    "p1/region-a": { pageId: "p1", fingerprint: "f1", issue: "SECRET retry failure" },
+    "p2/region-b": { pageId: "p2", fingerprint: "stale", issue: "Old crop error" },
+  };
+  const store = { notebooks: { n: state } };
+  assert.equal(activityStatus(progress(), store), "Needs attention");
+  const issues = createActivityLog().update(progress(), store, 100).issues;
+  assert.equal(issues.length, 1, "the same page is reported once and stale fingerprints are ignored");
+  assert.equal(issues[0].label, "Diagrams.note · Page 2");
+  assert.equal(issues[0].nextAction, "Open diagrams to review or retry");
+  assert.doesNotMatch(JSON.stringify(issues), /PRIVATE|SECRET|C:\\private|raw image|Old crop error/);
+});

@@ -6,6 +6,8 @@ The workflow has two independent file paths:
 
 - Supernote Cloud Sync makes original notebook files available between the Nomad and desktop. On desktop, the optional **Supernote Cloud Sync** Obsidian plugin can download notebooks from your Supernote account into a vault folder.
 - Obsidian Sync carries transcript Markdown and Transcripts' shared records between the desktop and Nomad. Keep the original `.note` files out of this Sync path.
+- PDF and image sources (PDF, PNG, JPEG, and still WebP) and daily digest scheduling are desktop-only. Daily digests use per-notebook, per-local-day latest excerpt/hash checkpoints retained for 30 publication days; durable pending intent preserves a digest for retry. At most three missed days are processed per check to bound work. Digests are built locally and do not make extra AI requests.
+- Plugin configuration, credentials, queues, source paths, schedules and state are device-local. Sync vault Markdown and shared records as needed, but do not copy `data.json` or state slots between devices.
 
 The names are similar, but these services move different data. Native Supernote Cloud Sync is the Supernote account service used by the device. The desktop [Supernote Cloud Sync plugin](https://github.com/raaneem/supernote-cloud-sync) is an Obsidian client for that service and can also provide a notebook viewer. Obsidian Sync synchronizes vault files and settings between Obsidian installations. Transcripts does not require either Supernote cloud feature; it reads local `.note` files.
 

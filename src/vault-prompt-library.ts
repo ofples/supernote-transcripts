@@ -1,0 +1,160 @@
+import type { App } from "obsidian";
+import { PromptFiles, type PromptFileEntry, type PromptFilesPort, type PromptFileRef, type PromptFileScope } from "./prompt-files";
+import type { ConfigV1 } from "./types";
+import { validPromptBindings, validPromptFileRef, ordinaryVaultPath } from "./prompt-diagram-contracts.mjs";
+
+/** Obsidian file operations are kept outside the reusable prompt resolver. */
+export class VaultPromptLibrary implements PromptFilesPort {
+  folder: string;
+  private moving = false;
+  private migration?: Promise<void>;
+  constructor(private app: App, private config: () => ConfigV1, defaultFolder: string,
+    private save: () => Promise<void>, private parseYaml: (value:string)=>unknown) {
+    this.folder = config().promptFolder ?? defaultFolder;
+  }
+  private async ensureFolder(folder: string) {
+    if (!ordinaryVaultPath(folder)) throw Error("Choose a normal vault folder for prompts.");
+    const parts = folder.split("/");
+    for (let i=1;i<=parts.length;i++) {
+      const path = parts.slice(0,i).join("/");
+      if (!await this.app.vault.adapter.exists(path)) {
+        try { await this.app.vault.createFolder(path); }
+        catch(error) { if (!await this.app.vault.adapter.exists(path)) throw error; }
+      }
+    }
+  }
+  private backend(folder=this.folder) {
+    const vault=this.app.vault;
+    return new PromptFiles({
+      list:path=>vault.adapter.list(path),
+      exists:path=>vault.adapter.exists(path),
+      read:async path=>await vault.adapter.exists(path) ? vault.adapter.read(path) : null,
+      create:async(path,text)=>{await this.ensureFolder(path.slice(0,path.lastIndexOf("/")));await vault.create(path,text);},
+      write:(path,text)=>vault.adapter.write(path,text),
+    },{root:folder,parseYaml:this.parseYaml});
+  }
+  private async migrate() {
+    if (this.migration) return this.migration;
+    this.migration=(async()=>{
+      await this.ensureFolder(this.folder);
+      const config=this.config();
+      if (!config.promptLibrary?.length) return;
+      const mapping=await this.backend().migrate(config.promptLibrary);
+      const before=JSON.stringify(config.promptFiles);
+      for (const scope of ["recognition","cleanup"] as const) {
+        const legacy=config.promptDefaults?.[scope]?.ref;
+        const file=legacy && mapping[`${legacy.id}@${legacy.revision}`];
+        if (file && !config.promptFiles?.[scope]) config.promptFiles={...config.promptFiles,[scope]:file};
+      }
+      if (JSON.stringify(config.promptFiles)!==before && !this.moving) await this.save();
+    })().catch(error=>{this.migration=undefined;throw error;});
+    return this.migration;
+  }
+  async resolve(ref: PromptFileRef, scope: PromptFileScope): Promise<PromptFileEntry> {
+    if (!validPromptFileRef(ref)) throw Error("Choose a Markdown prompt note.");
+    return this.backend().resolve(ref,scope);
+  }
+  async getSnapshot() {
+    await this.migrate();
+    const backend=this.backend(),files=await backend.index();
+    return {folder:this.folder,files,issues:[...backend.issues],
+      allFiles:(this.app.vault.getMarkdownFiles?.()??[]).map(file=>({path:file.path,name:file.basename})),
+      defaults:{...this.config().promptFiles}};
+  }
+  async create(scope: PromptFileScope, name=`New ${scope} prompt`) {
+    await this.migrate();
+    const templates={recognition:"Preserve the writer’s wording and meaningful structure. Mark unreadable words with [...].",
+      cleanup:"Correct recognition mistakes using the transcript context while preserving wording, meaning and uncertainty.",
+      diagram:"Refine this diagram for readability. Preserve its labels, connections, directions and meaning. Add no new facts."};
+    const backend=this.backend(), entries=await backend.index();
+    const base=name;let suffix=2;
+    while(entries.some(entry=>entry.name.toLocaleLowerCase()===name.toLocaleLowerCase())||
+      await this.app.vault.adapter.exists(`${this.folder}/${name}.md`))name=`${base} ${suffix++}`;
+    const created=await backend.create({name,kind:scope,text:templates[scope]});
+    return {path:created.path,...(created.id?{id:created.id}:{})};
+  }
+  async choose(scope: PromptFileScope, path: string, ruleId?: string) {
+    const resolved=await this.resolve({path},scope);
+    const config=this.config();
+    const target=ruleId ? config.rules.find(rule=>rule.id===ruleId) : config;
+    if (!target) throw Error("The source was removed. Reopen its settings.");
+    const before=target.promptFiles;
+    target.promptFiles={...before,[scope]:{path:resolved.path,...(resolved.id?{id:resolved.id}:{})}};
+    try { await this.save(); }
+    catch(error) {target.promptFiles=before;throw error;}
+  }
+  async open(path: string) {
+    if (!validPromptFileRef({path}) || !await this.app.vault.adapter.exists(path)) throw Error("This prompt note is unavailable.");
+    await this.app.workspace.openLinkText(path,"",true);
+  }
+  private remap(from: string,to: string) {
+    const replace=(path:string)=>path===from||path.startsWith(from+"/") ? to+path.slice(from.length) : path;
+    for (const target of [this.config(),...this.config().rules]) {
+      if (!target.promptFiles) continue;
+      for(const scope of ["recognition","cleanup","diagram"] as const) {
+        const ref=target.promptFiles[scope];
+        if (ref) target.promptFiles[scope]={...ref,path:replace(ref.path)};
+      }
+    }
+    this.folder=replace(this.folder);
+    if (this.config().promptFolder) this.config().promptFolder=replace(this.config().promptFolder!);
+  }
+  async handleRename(from: string,to: string) {
+    if (this.moving) return;
+    const before=JSON.stringify([this.folder,this.config().promptFiles,this.config().rules.map(r=>r.promptFiles)]);
+    this.remap(from,to);
+    if (before!==JSON.stringify([this.folder,this.config().promptFiles,this.config().rules.map(r=>r.promptFiles)])) await this.save();
+  }
+  /** The support-storage transaction has already moved these files and saved
+   * their configuration. Refresh this adapter without starting a second save. */
+  remapForStorageMove(from:string,to:string){this.remap(from,to);this.migration=undefined;}
+  async moveLibrary(folder: string) {
+    if (!ordinaryVaultPath(folder) || folder.includes(":")) throw Error("Choose a normal vault folder for prompts.");
+    if (folder===this.folder) {this.config().promptFolder=folder;await this.save();return;}
+    if (this.moving) throw Error("Wait for the current prompt folder move to finish.");
+    const original=this.folder;
+    if (folder.startsWith(original+"/")||original.startsWith(folder+"/")) throw Error("Choose a prompt folder outside the current library.");
+    const before={folder:original,defaults:structuredClone(this.config().promptFiles),
+      sources:this.config().rules.map(r=>({id:r.id,refs:structuredClone(r.promptFiles)}))};
+    this.moving=true;
+    let moved=false;
+    const movedChildren:Array<{from:string;to:string}>=[];
+    try {
+      await this.migrate();
+      const source=this.app.vault.getAbstractFileByPath(original);
+      if (!source) throw Error("The current prompt folder is unavailable.");
+      const existingTarget=await this.app.vault.adapter.exists(folder);
+      if(existingTarget){
+        const target=await this.app.vault.adapter.list(folder);
+        if(target.files.length||target.folders?.length)throw Error("Choose a new or empty prompt folder. Existing vault contents are preserved.");
+      }
+      const separator=folder.lastIndexOf("/");
+      if(separator>=0)await this.ensureFolder(folder.slice(0,separator));
+      if(existingTarget){
+        // The folder picker can create an empty destination. Move its children
+        // without deleting the destination or any contents arriving through Sync.
+        const contents=await this.app.vault.adapter.list(original);
+        for(const from of [...contents.files,...(contents.folders??[])]){
+          if(!from.startsWith(original+"/")||from.slice(original.length+1).includes("/"))throw Error("The prompt folder returned an invalid child path.");
+          const to=folder+from.slice(original.length),child=this.app.vault.getAbstractFileByPath(from);
+          if(!child||await this.app.vault.adapter.exists(to))throw Error("A prompt destination changed during the move. Existing notes were preserved.");
+          await this.app.fileManager.renameFile(child,to);movedChildren.push({from,to});
+        }
+      }else{await this.app.fileManager.renameFile(source,folder);moved=true;}
+      this.remap(original,folder);this.config().promptFolder=folder;
+      if (this.config().promptFiles&&!validPromptBindings(this.config().promptFiles))throw Error("A prompt binding was damaged during the folder move.");
+      await this.save();
+      this.migration=undefined;
+      if(existingTarget)try{await this.app.vault.adapter.rmdir(original,false);}catch{/* Preserve a folder if new files arrived or empty removal is unavailable. */}
+    } catch(error) {
+      if(moved){const current=this.app.vault.getAbstractFileByPath(folder);if(current)await this.app.fileManager.renameFile(current,original);}
+      for(const move of movedChildren.reverse()){
+        const current=this.app.vault.getAbstractFileByPath(move.to);
+        if(current&&!await this.app.vault.adapter.exists(move.from))await this.app.fileManager.renameFile(current,move.from);
+      }
+      this.folder=original;this.config().promptFolder=before.folder;this.config().promptFiles=before.defaults;
+      for(const rule of this.config().rules){const previous=before.sources.find(r=>r.id===rule.id);if(previous)rule.promptFiles=previous.refs;}
+      throw error;
+    } finally {this.moving=false;this.migration=undefined;}
+  }
+}

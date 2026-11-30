@@ -1,0 +1,18 @@
+Upstream package license declaration
+
+{
+  "name": "median-quickselect",
+  "version": "1.0.1",
+  "license": "ISC",
+  "author": "https://github.com/mad-gooze",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/mad-gooze/median-quickselect.git"
+  }
+}
+
+The published package and inspected upstream source do not supply a separate
+license/copyright notice for this version. No copyright holder or year is
+invented here. The declaration above is copied from the package metadata.
+The full standard ISC license template is included as ../SPDX-ISC.txt;
+its placeholders are part of the SPDX template and are not an attribution.

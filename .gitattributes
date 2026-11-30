@@ -1,0 +1,4 @@
+# Keep upstream license text byte-for-byte, including original line endings/spaces.
+THIRD-PARTY-LICENSES/** -text whitespace=-blank-at-eol,-blank-at-eof
+# This upstream Markdown heading is "License" followed by seven equals signs.
+THIRD-PARTY-LICENSES/js-priority-queue@0.1.5/LICENSE.md conflict-marker-size=32

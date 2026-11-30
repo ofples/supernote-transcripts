@@ -1,11 +1,12 @@
 import { editorInfoField, editorLivePreviewField, MarkdownRenderer, MarkdownRenderChild, MarkdownView, Notice, TFile, type Component, type Plugin } from "obsidian";
 import { Decoration, EditorView, ViewPlugin, WidgetType } from "@codemirror/view";
 import { StateEffect, StateField, type EditorState, type Range as DecorationRange } from "@codemirror/state";
-import { pageMarkerGroups, pageMarkerTableAnchor, parsePageLinkToken, parsePageMarkers } from "./page-links.mjs";
+import { pageMarkerGroups, pageMarkerTableAnchor, parsePageLinkToken, parsePageMarkers as parseMarkers } from "./page-links.mjs";
 import { parseManualSections } from "./manual-sections.mjs";
 import { createPageLinkVisibility } from "./page-link-visibility.mjs";
 import { isManagedTranscript } from "./page-navigation";
 import type { DigestPreferences } from "./digest-preferences";
+const parsePageMarkers = (source: string) => parseMarkers(source, true);
 
 export type PageLinkOpen = (outputPath: string, pageId: string, displayNumber: number) => Promise<void>;
 const refreshPageLinks = StateEffect.define<void>();

@@ -34,8 +34,27 @@ export function activityStatus(progress, store = {}) {
 function hasIssues(state) {
   const desired = new Map((state?.desired ?? []).map(page => [page.id, page.fingerprint]));
   const currentPageIssue = Object.entries(state?.pageIssues ?? {}).some(([id, issue]) => desired.get(id) === issue?.fingerprint && issue?.status !== "skipped");
+  const currentDiagramIssue = currentDiagramIssues(state).length > 0;
   return !!(state?.executionIssue || state?.legacyPageFailure || ["failed", "conflict", "missing"].includes(state?.status) ||
-    currentPageIssue);
+    currentPageIssue || currentDiagramIssue);
+}
+
+function currentDiagramIssues(state) {
+  const desired = new Map((state?.desired ?? []).map(page => [page.id, page]));
+  const byPage = new Map();
+  for (const [id, page] of Object.entries(state?.pages ?? {})) {
+    const current = desired.get(id);
+    const recognition = page?.recognition;
+    if (current && page?.fingerprint === current.fingerprint && recognition?.diagramIssue)
+      byPage.set(id, current.number);
+  }
+  for (const diagram of Object.values(state?.diagramOverrides ?? {})) {
+    const current = desired.get(diagram?.pageId);
+    if (diagram?.issue && current && current.fingerprint === diagram.fingerprint)
+      byPage.set(diagram.pageId, current.number);
+  }
+  return [...byPage.entries()].map(([pageId, pageNumber]) => ({ pageId, pageNumber }))
+    .sort((a, b) => a.pageNumber - b.pageNumber);
 }
 
 const SOURCE_GUIDANCE = new Set([
@@ -83,6 +102,10 @@ export function unresolvedIssues(store = {}) {
       return [{ source: state.source, pageId: id, pageNumber: page.number, label: `${sourceName} · Page ${page.number}`, nextAction: issueAction(state, issue) }];
     }).sort((a, b) => a.pageNumber - b.pageNumber);
     result.push(...activePageIssues);
+    for (const issue of currentDiagramIssues(state)) {
+      result.push({ source: state.source, pageId: issue.pageId, pageNumber: issue.pageNumber,
+        label: `${sourceName} · Page ${issue.pageNumber}`, nextAction: "Open diagrams to review or retry" });
+    }
     if (state.executionIssue || state.legacyPageFailure || ["failed", "conflict", "missing"].includes(state.status)) {
       result.push({ source: state.source, label: sourceName, nextAction: issueAction(state) });
     }

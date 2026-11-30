@@ -549,10 +549,12 @@ async function inspectViewport(platform, viewport, label) {
   await page.keyboard.press("Home");
   check(await settingsTabs.getByRole("tab", { name: "Connection" }).getAttribute("aria-selected") === "true" && await page.evaluate(() => document.activeElement?.getAttribute("data-settings-tab")) === "connection", `${label}: Home did not return focus to the first settings tab`);
   await settingsTabs.getByRole("tab", { name: "Recognition" }).click();
-  const defaultCleanupInstructions = root.getByLabel("Default cleanup instructions", { exact: true });
-  check((await defaultCleanupInstructions.inputValue()).trim().length > 0, `${label}: editable default cleanup instructions do not display the built-in default`);
+  const cleanupPromptNote = root.getByRole("combobox", { name: "Cleanup prompt note", exact: true });
+  await cleanupPromptNote.locator('option[value="_supernote/Prompts/Fixture cleanup.md"]').waitFor({state:"attached"});
+  check(await cleanupPromptNote.inputValue() === "_supernote/Prompts/Fixture cleanup.md", `${label}: selected Markdown cleanup prompt was not displayed`);
   check(await page.evaluate(() => window.__streamlinedFixture.controller.config.cleanupPrompt) === undefined, `${label}: merely opening Settings wrote the default cleanup prompt into saved config`);
-  await root.locator(".st-cleanup-defaults").scrollIntoViewIfNeeded();
+  check(!await root.locator(".st-cleanup-defaults").isVisible(), `${label}: legacy inline cleanup editor was shown beside the selected Markdown prompt`);
+  await cleanupPromptNote.scrollIntoViewIfNeeded();
   await screenshot("cleanup-defaults-settings");
   await settingsTabs.getByRole("tab", { name: "Storage" }).click();
   const supportFolder = root.getByLabel("Support folder", { exact: true });
@@ -588,7 +590,7 @@ async function inspectViewport(platform, viewport, label) {
   await activeTabs.getByRole("tab", { name: "Storage" }).click();
   const storagePathDraft = root.getByLabel("Support folder", { exact: true });
   await storagePathDraft.fill("Typed support folder");
-  await root.getByRole("button", { name: "Choose folder", exact: true }).click();
+  await root.locator(".st-support-folder-choose").click();
   const supportBrowser = root.locator(".st-output-browser");
   await supportBrowser.waitFor();
   check(await root.getByRole("heading", { name: "Choose support folder", exact: true }).isVisible(), `${label}: support folder picker has the wrong screen title`);

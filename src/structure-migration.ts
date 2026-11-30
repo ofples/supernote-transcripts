@@ -1,7 +1,8 @@
 import type { ConfigV1, FolderRule, Store } from "./types";
 import { LEGACY_STORAGE_MOVES, migrateVaultPath, TRANSCRIPTS_ROOT, isDataPath } from "./storage-paths";
 import { notebookIdentityFor } from "./notebook-identity";
-import { excluded, literalExclusion, relativeToRule, ruleFor, validateSource, validateDestination } from "./reconcile.mjs";
+import { excluded, literalExclusion, mirrorPath, relativeToRule, ruleFor, validateSource, validateDestination } from "./reconcile.mjs";
+import { sourceFormat } from "./source-formats.mjs";
 
 export interface StructureIO {
   exists(path: string): Promise<boolean>;
@@ -121,10 +122,10 @@ export async function consolidateFolder(config: ConfigV1, store: Store, options:
   if(!/^[a-zA-Z0-9_-]{1,128}$/.test(options.ruleId)||!/^[a-zA-Z0-9_-]{1,128}$/.test(options.sharedId))throw Error("Choose valid local and shared source identities.");
   if(/^[a-z]:/i.test(output))throw Error("Choose an output folder inside the vault.");
   if (isDataPath(output)) throw Error("Choose a transcript folder outside support data.");
-  if (/\.note$/i.test(source) || !options.allowed.length || !config.profiles.some(p => p.id === options.profileId)) throw Error("Choose a folder, recognition settings and notebooks to keep enabled.");
-  if(config.rules.some(r => r.source.startsWith(`${source}/`) && !/\.note$/i.test(r.source)))
+  if (!options.allowed.length || !config.profiles.some(p => p.id === options.profileId)) throw Error("Choose a folder, recognition settings and documents to keep enabled.");
+  if(config.rules.some(r => r.source.startsWith(`${source}/`) && !sourceFormat(r.source)))
     throw Error("This folder contains separately configured child folders. Reconcile those source settings before combining them.");
-  const contained = (p: string) => p.startsWith(`${source}/`) && /\.note$/i.test(p);
+  const contained = (p: string) => p.startsWith(`${source}/`) && !!sourceFormat(p);
   if (new Set(options.notebooks).size !== options.notebooks.length || options.notebooks.some(p => !contained(p)) ||
     new Set(options.allowed).size !== options.allowed.length || options.allowed.some(p => !options.notebooks.includes(p))) throw Error("The folder selection changed; list its notebooks again before continuing.");
   const nextConfig: ConfigV1 = JSON.parse(JSON.stringify(config)), nextStore: Store = JSON.parse(JSON.stringify(store));
@@ -132,6 +133,7 @@ export async function consolidateFolder(config: ConfigV1, store: Store, options:
   const rule: FolderRule = {
     ...(previous ?? {}), id: options.ruleId, sharedId: options.sharedId, enabled: true,
     source, output, recursive: true,
+    ...(options.allowed.some(path => sourceFormat(path) !== "supernote") ? { includeDocuments: true } : {}),
     exclude: options.notebooks.filter(p => !options.allowed.includes(p)).map(p => literalExclusion(p.slice(source.length + 1))).sort(),
     profileId: options.profileId, notebookIds: { ...previous?.notebookIds },
   };
@@ -151,7 +153,7 @@ export async function consolidateFolder(config: ConfigV1, store: Store, options:
   for (const state of Object.values(nextStore.notebooks).filter(s => contained(s.source))) {
     state.ruleId = rule.id;
     // Outputs already moved by the storage pass need not move again on discovery.
-    const expected = `${rule.output}/${relativeToRule(state.source, rule).slice(0, -5)}.md`;
+    const expected = mirrorPath(state.source, rule);
     if (state.output !== expected && !state.outputOverride) state.outputOverride = state.output;
     if (excluded(state.source, rule.source, rule.exclude)) {
       state.status = "excluded";

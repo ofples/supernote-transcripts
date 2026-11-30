@@ -21,6 +21,8 @@ export interface Profile {
   formattingGuide?: string;
 }
 export interface FolderRule {
+  promptFiles?: Partial<Record<import("./prompt-files").PromptFileScope, import("./prompt-files").PromptFileRef>>;
+  diagrams?: DiagramSettings;
   id: string;
   enabled: boolean;
   paused?: boolean;
@@ -34,6 +36,8 @@ export interface FolderRule {
   source: string;
   output: string;
   recursive: boolean;
+  /** Opt in to PDF and image files inside a desktop folder source. */
+  includeDocuments?: boolean;
   exclude: string[];
   profileId: string;
   sharedId?: string;
@@ -49,8 +53,15 @@ export interface FolderRule {
 }
 export interface ConfigV1 {
   version: 1;
+  promptFolder?: string;
+  promptFiles?: Partial<Record<import("./prompt-files").PromptFileScope, import("./prompt-files").PromptFileRef>>;
+  diagrams?: DiagramSettings;
+  diagramImage?: DiagramImageSettings;
+  diagramAttachmentsFolder?: string;
   /** Vault-relative default for newly configured sources and one-time jobs. */
   defaultOutput?: string;
+  /** Local schedule for a Markdown digest of changed transcripts. */
+  dailyDigest?: import("./daily-digest").DailyDigestSettings;
   /** Shared vault-relative support-data folder; ordinary Markdown locator carries changes. */
   supportFolder?: string;
   /** Last storage-layout revision accepted on this device. */
@@ -72,6 +83,8 @@ export interface ConfigV1 {
     profile: Pick<Profile, "model" | "endpoint" | "prompt" | "glossaries" | "quality" | "preserveFormatting" | "formattingGuide">;
     cleanupPrompt?: string;
     showPageHeadings: boolean;
+    promptFiles?: Partial<Record<import("./prompt-files").PromptFileScope,import("./prompt-files").PromptFileRef>>;
+    diagrams?: DiagramSettings;
   };
   sharedPreferencesRevision?: string;
   sharedPreferencesAncestors?: string[];
@@ -82,6 +95,7 @@ export interface SourceSelection {
   kind: "file" | "folder";
 }
 export interface TranscriptionOptions {
+  promptFile?: import("./prompt-files").PromptFileRef;
   recursive?: boolean;
   output?: string;
   profileId?: string;
@@ -90,6 +104,34 @@ export interface TranscriptionOptions {
 export interface RecognitionRun {
   profile: Profile;
   prompt?: PromptRef;
+  promptFile?: PromptFileSnapshot;
+}
+export interface PromptFileSnapshot {
+  path: string;
+  id?: string;
+  text: string;
+  hash: string;
+}
+export type PromptFileProvenance = Omit<PromptFileSnapshot,"text">;
+export interface DiagramSettings {
+  mode?: "off" | "extract" | "generate";
+  prompt?: import("./prompt-files").PromptFileRef;
+  preferGenerated?: boolean;
+}
+export interface DiagramImageSettings { endpoint: string; model: string; dailyLimit: number }
+export interface TranscriptDiagram {
+  id: string;
+  pageId: string;
+  fingerprint: string;
+  bounds: [number, number, number, number];
+  originalPath: string;
+  originalHash?: string;
+  generatedPath?: string;
+  selected: "original" | "generated";
+  jobId?: string;
+  issue?: string;
+  /** No image request was sent; Update may resume after connection or quota changes. */
+  generationPending?: boolean;
 }
 export interface SourceRegistration {
   ruleId: string;
@@ -141,6 +183,8 @@ export interface OpenNotebook {
   /** Read several verified bitmaps in one scan while preserving request order. */
   renderMany?(pageNumbers: number[]): Promise<string[]>;
   readOcr?(pageNumber: number): Promise<string | undefined>;
+  /** Authoritative selectable text from a file format, independent of recognition settings. */
+  readText?(pageNumber: number): Promise<string | undefined>;
   /** Read OCR blocks for several pages through one verified source scan. */
   readOcrMany?(pageNumbers: number[]): Promise<(string | undefined)[]>;
   close(): void;
@@ -184,6 +228,10 @@ export interface RecognitionMetadata {
   promptHash: string;
   glossaryHash: string;
   promptRevision?: PromptRef;
+  promptFile?: PromptFileProvenance;
+  diagrams?: TranscriptDiagram[];
+  diagramExtractionVersion?: 1;
+  diagramIssue?: string;
 }
 export interface DeviceOcrPage { fingerprint: string; text: string }
 export interface CleanedPage { fingerprint: string; baseText: string; text: string }
@@ -208,6 +256,7 @@ export interface DocumentCleanup {
   basePages: PageDescriptor[];
   stale?: boolean;
   promptRevision?: PromptRef;
+  promptFile?: PromptFileProvenance;
 }
 export interface PageIssue {
   fingerprint: string;
@@ -222,6 +271,9 @@ export interface PageIssue {
   run?: RecognitionRun;
 }
 export interface NotebookState {
+  /** Diagram presentation choices are separate from immutable recognition. */
+  diagramOverrides?: Record<string,TranscriptDiagram>;
+  promptRun?: RecognitionRun;
   id: string;
   source: string;
   ruleId: string;
@@ -245,6 +297,8 @@ export interface NotebookState {
   paused?: boolean;
   error?: string;
   lastSaved?: string;
+  /** Latest publication excerpt and hash per recent local calendar day. */
+  digestPublications?: Record<string, import("./daily-digest").DailyDigestPublication>;
   lastAutomaticCheck?: string;
   lastFullCheck?: string;
   lastFullCheckRevision?: string;
@@ -292,6 +346,8 @@ export interface NotebookChoice {
 }
 export interface Store {
   version: 1;
+  diagramJobs?: Record<string, import("./diagrams").DiagramJob & { prompt?: PromptFileSnapshot }>;
+  promptSnapshots?: Record<string, PromptFileSnapshot>;
   notebooks: Record<string, NotebookState>;
   queue: QueueTask[];
   sourceIssues?: Record<string, { source: string; reason: string; observedAt: string }>;
@@ -371,7 +427,18 @@ export interface Controller {
   update(): Promise<void>;
   registerSource?(selection: SourceSelection): Promise<SourceRegistration>;
   transcribeSelection?(selection: SourceSelection, options?: TranscriptionOptions): Promise<void>;
+  readonly dailyDigestSettings?: import("./daily-digest").DailyDigestSettings;
+  readonly dailyDigestStatus?: { running: boolean; message: string; issue?: string };
+  retryDailyDigest?(): Promise<void>;
   readonly promptLibrary?: PromptLibraryControls;
+  readonly promptFiles?: import("./prompt-files").PromptFilesPort;
+  readonly diagramImageSettings?: DiagramImageSettings;
+  diagramImageApiKey?: string;
+  saveDiagramImageSettings?(settings: DiagramImageSettings): void;
+  diagramEntries?(source: string): TranscriptDiagram[];
+  retryDiagram?(source: string, pageId: string, id: string): Promise<void>;
+  selectDiagramVersion?(source: string, pageId: string, id: string, version: "original" | "generated"): Promise<void>;
+  adjustDiagramCrop?(source: string, pageId: string, id: string, bounds: [number,number,number,number]): Promise<void>;
   requestRecognitionNow(target: { source?: string; ruleId?: string }): Promise<void>;
   pause(): void;
   resume(): Promise<void>;
@@ -389,8 +456,8 @@ export interface Controller {
   manual(path: string, range: string, force?: boolean): Promise<void>;
   reprocessPages(source: string, range: string, outdatedOnly?: boolean): Promise<void>;
   reprocessEstimate?(source: string, range: string, outdatedOnly?: boolean): QueueEstimate;
-  cleanupEstimate(source: string, options?: { model?: string; extraInstructions?: string; removePageComments?: boolean; prompt?: PromptRef }): QueueEstimate;
-  cleanupDocument(source: string, options?: { saveCopy?: boolean; copyPath?: string; model?: string; extraInstructions?: string; removePageComments?: boolean; prompt?: PromptRef }): Promise<void>;
+  cleanupEstimate(source: string, options?: { model?: string; extraInstructions?: string; removePageComments?: boolean; prompt?: PromptRef; promptFile?: import("./prompt-files").PromptFileRef }): QueueEstimate;
+  cleanupDocument(source: string, options?: { saveCopy?: boolean; copyPath?: string; model?: string; extraInstructions?: string; removePageComments?: boolean; prompt?: PromptRef; promptFile?: import("./prompt-files").PromptFileRef }): Promise<void>;
   pageSelectionPreview?(source: string, start?: number, count?: number): Promise<{ number: number; text: string; origin: "device-ocr" | "recognized" | "empty" }[]>;
   lastVersion?(source: string): Promise<{ path: string; createdAt: string } | undefined>;
   restoreLastVersion?(source: string): Promise<void>;

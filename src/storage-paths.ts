@@ -17,7 +17,7 @@ export function validateSupportFolder(value: string): string {
   return path;
 }
 export function supportPaths(root=DATA_ROOT) {
-  return {root,shared:`${root}/Shared Data`,history:`${root}/History`,archive:`${root}/Archive`,glossaries:`${root}/Glossaries`};
+  return {root,shared:`${root}/Shared Data`,history:`${root}/History`,archive:`${root}/Archive`,glossaries:`${root}/Glossaries`,prompts:`${root}/Prompts`};
 }
 
 /** Known locations from older releases. These are explicit migration inputs. */

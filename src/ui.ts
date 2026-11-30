@@ -47,11 +47,13 @@ import {
 } from "./reconcile.mjs";
 import { isDataPath, TRANSCRIPTS_ROOT } from "./storage-paths";
 import { PromptLibraryView } from "./prompt-library-ui";
-import type { PromptRef } from "./prompt-library.mjs";
-import { renderPromptRevisionSelect, renderRunOptions } from "./run-options-ui";
+import type { PromptFileRef, PromptFileScope } from "./prompt-files";
+import { renderPromptFileSelect, renderRunOptions } from "./run-options-ui";
 import { isManagedTranscript } from "./page-navigation";
 import { installActivityPanel } from "./activity-panel";
 import { unresolvedSourceIssues } from "./activity-model.mjs";
+// @ts-ignore Added alongside the platform-aware source registry.
+import { sourceFormat } from "./source-formats.mjs";
 // @ts-ignore JavaScript helper shared with UI eligibility checks.
 import { encodeManualSectionName, manualSectionPlacementAllowed } from "./manual-sections.mjs";
 
@@ -204,11 +206,12 @@ export function installUI(plugin: Plugin, c: Controller) {
   const open = () => { openMirrors(); };
   plugin.register(() => active?.dispose());
   installActivityPanel(plugin, c,
-    issue => openMirrors().openActivityIssue(issue.source, issue.ruleId, issue.pageId),
+    issue => openMirrors().openActivityIssue(issue.source, issue.ruleId, issue.pageId, issue.nextAction),
     () => openMirrors().openQueue());
   const openSourcePicker = () => openMirrors().openSourcePicker();
   const openTranscribePicker = () => {
-    if (c.transcribeSelection) openMirrors().openSourcePicker("transcribe");
+    if (c.transcribeSelection && (c.platform === "desktop" || c.aiEnabled))
+      openMirrors().openSourcePicker("transcribe");
   };
   const settings = new SettingsTab(plugin.app, plugin,
     (host, toolbar) => new MirrorsModal(plugin.app, c).mountNativeSettings(host, toolbar));
@@ -240,14 +243,19 @@ export function installUI(plugin: Plugin, c: Controller) {
       id: "transcribe-selection",
       name: "Transcribe file or folder",
       callback: openTranscribePicker,
+      checkCallback: (checking) => {
+        if (!c.transcribeSelection || (c.platform !== "desktop" && !c.aiEnabled)) return false;
+        if (!checking) openTranscribePicker();
+        return true;
+      },
     });
     if (c.platform === "desktop") plugin.registerEvent(plugin.app.workspace.on("file-menu", (menu, file) => {
       const path = file.path;
-      const kind = Array.isArray((file as any).children) ? "folder" : /\.note$/i.test(path) ? "file" : undefined;
+      const kind = Array.isArray((file as any).children) ? "folder" : sourceFormat(path, "desktop") ? "file" : undefined;
       const adapter = plugin.app.vault.adapter as any;
       if (!kind || !path || typeof adapter.getFullPath !== "function") return;
       menu.addItem((item) => item
-        .setTitle(kind === "file" ? "Transcribe this notebook" : "Transcribe this folder")
+        .setTitle(kind === "file" ? "Transcribe this file" : "Transcribe this folder")
         .setIcon("scan-text")
         .onClick(() => {
           try {
@@ -405,7 +413,7 @@ class MirrorsModal extends Modal {
   private costDraft?: CostSettings;
   private costReturnScreen: "home" | "queue" | "settings" = "home";
   private outputPickerPath = "";
-  private folderPickerPurpose: "output" | "support" | "default-output" = "output";
+  private folderPickerPurpose: "output" | "support" | "default-output" | "daily-digest" | "prompts" = "output";
   private outputFolderSearch = "";
   private outputFolderName = "";
   private editorRule?: FolderRule;
@@ -430,12 +438,19 @@ class MirrorsModal extends Modal {
     transientRetries: number;
     showPageHeadings: boolean;
     cleanupPrompt: string;
+    promptFolder: string;
+    promptFiles: Partial<Record<PromptFileScope, PromptFileRef>>;
+    diagramMode: "off" | "extract" | "generate";
+    diagramPreferGenerated: boolean;
+    diagramImage: { endpoint: string; model: string; dailyLimit: number };
+    diagramImageApiKey: string;
     automaticCheck: "new" | "recent" | "all";
     automaticCheckRecentPages: number;
     pairingAddress: string;
     pairingCode: string;
     supportFolder: string;
     defaultOutput: string;
+    dailyDigest: { enabled: boolean; folder: string; hour: number };
     hideSupportFolderInExplorer: boolean;
     excludeSupportFilesFromSearch: boolean;
   };
@@ -507,7 +522,7 @@ class MirrorsModal extends Modal {
   private cleanupCopyPath = "";
   private cleanupModel = "";
   private cleanupExtraInstructions = "";
-  private cleanupPrompt?: PromptRef;
+  private cleanupPrompt?: PromptFileRef;
   private cleanupRemovePageComments = false;
   private reprocessPreview: { number: number; text: string; origin: "device-ocr" | "recognized" | "empty" }[] = [];
   private reprocessPreviewPage = 0;
@@ -592,10 +607,16 @@ class MirrorsModal extends Modal {
     this.screen = "browser";
     this.render();
   }
-  openActivityIssue(source: string, ruleId?: string, pageId?: string) {
+  openActivityIssue(source: string, ruleId?: string, pageId?: string, nextAction?: string) {
+    const openDiagrams = () => {
+      const section = this.body.querySelector<HTMLElement>(".st-diagram-evidence");
+      section?.scrollIntoView({ block: "start", behavior: "smooth" });
+    };
+    const isDiagramIssue = nextAction === "Open diagrams to review or retry";
     const state = this.displayStore.notebooks[source];
     if (state?.oneTime) {
       this.openNotebookDetail(state.ruleId, source);
+      if (isDiagramIssue) window.setTimeout(openDiagrams, 0);
       return;
     }
     if (ruleId && !pageId) {
@@ -619,6 +640,7 @@ class MirrorsModal extends Modal {
       return;
     }
     this.openNotebookDetail(rule.id, source);
+    if (isDiagramIssue) window.setTimeout(openDiagrams, 0);
   }
   onOpen() {
     const c = this.c as Controller & { platform?: "desktop" | "nomad" };
@@ -772,6 +794,7 @@ class MirrorsModal extends Modal {
       this.screen = this.folderPickerPurpose === "output" ? "editor" : "settings";
       if (this.folderPickerPurpose === "support") this.settingsTab = "storage";
       else if (this.folderPickerPurpose === "default-output") this.settingsTab = "connection";
+      else if (this.folderPickerPurpose === "daily-digest" || this.folderPickerPurpose === "prompts") this.settingsTab = "storage";
     } else if (this.screen === "output-folder-create") {
       this.outputFolderName = "";
       this.screen = "output-folders";
@@ -820,7 +843,14 @@ class MirrorsModal extends Modal {
       hideInExplorer: true,
       excludeFromSearch: true,
     };
-    const storageConfig = this.c.config as typeof this.c.config & { supportFolder?: string; defaultOutput?: string };
+    const storageConfig = this.c.config as typeof this.c.config & { supportFolder?: string; defaultOutput?: string; promptFolder?: string; promptFiles?: Partial<Record<PromptFileScope, PromptFileRef>>; diagrams?: { mode?: "off" | "extract" | "generate"; prompt?: PromptFileRef; preferGenerated?: boolean } };
+    const diagramSettings = (this.c as Controller & { diagramImageSettings?: { endpoint: string; model: string; dailyLimit: number }; diagramImageApiKey?: string }).diagramImageSettings;
+    const globalDiagrams = (this.c.config as typeof this.c.config & { diagrams?: { mode?: "off" | "extract" | "generate"; prompt?: PromptFileRef; preferGenerated?: boolean } }).diagrams;
+    const dailyDigest = this.c.dailyDigestSettings ?? {
+      enabled: false,
+      folder: `${storageConfig.defaultOutput ?? TRANSCRIPTS_ROOT}/Daily Digests`,
+      hour: 7,
+    };
     const profilesSnapshot = this.c.config.profiles.map((p) => ({
       ...p,
       glossaries: [...p.glossaries],
@@ -845,12 +875,19 @@ class MirrorsModal extends Modal {
       showPageHeadings: this.c.config.showPageHeadings === true &&
         (profilesSnapshot.find((p) => p.id === "general")?.preserveFormatting ?? true) === false,
       cleanupPrompt: this.settingsCleanupPromptBaseline,
+      promptFolder: storageConfig.promptFolder ?? "_supernote/Prompts",
+      promptFiles: { ...(storageConfig.promptFiles ?? {}) },
+      diagramMode: globalDiagrams?.mode ?? "off",
+      diagramPreferGenerated: globalDiagrams?.preferGenerated === true,
+      diagramImage: diagramSettings ?? { endpoint: "https://api.openai.com/v1/images/edits", model: "gpt-image-1.5", dailyLimit: 10 },
+      diagramImageApiKey: (this.c as Controller & { diagramImageApiKey?: string }).diagramImageApiKey ?? "",
       automaticCheck: (this.c.config as typeof this.c.config & { automaticCheck?: "new" | "recent" | "all" }).automaticCheck ?? "new",
       automaticCheckRecentPages: (this.c.config as typeof this.c.config & { automaticCheckRecentPages?: number }).automaticCheckRecentPages ?? 5,
       pairingAddress: "",
       pairingCode: "",
       supportFolder: storageConfig.supportFolder ?? "_supernote",
       defaultOutput: storageConfig.defaultOutput ?? TRANSCRIPTS_ROOT,
+      dailyDigest: { ...dailyDigest },
       hideSupportFolderInExplorer: storagePreferences.hideInExplorer,
       excludeSupportFilesFromSearch: storagePreferences.excludeFromSearch,
     };
@@ -963,7 +1000,7 @@ class MirrorsModal extends Modal {
                     : this.screen === "costs"
                       ? "Costs"
                       : this.screen === "output-folders"
-                        ? this.folderPickerPurpose === "support" ? "Choose support folder" : this.folderPickerPurpose === "default-output" ? "Choose default transcript folder" : "Choose output folder"
+                        ? this.folderPickerPurpose === "support" ? "Choose support folder" : this.folderPickerPurpose === "default-output" ? "Choose default transcript folder" : this.folderPickerPurpose === "daily-digest" ? "Choose daily digest folder" : this.folderPickerPurpose === "prompts" ? "Choose prompt library folder" : "Choose output folder"
                         : this.screen === "output-folder-create"
                           ? "Create output folder"
                         : this.screen === "exclude-confirm"
@@ -993,9 +1030,9 @@ class MirrorsModal extends Modal {
       void this.renderNotebookSelection();
     else if (this.screen === "settings") this.renderSettings();
     else if (this.screen === "prompts") {
-      if (this.c.promptLibrary) new PromptLibraryView(
+      if (this.c.promptFiles) new PromptLibraryView(
         el(this.body, "section", undefined, "st-prompt-library"),
-        this.c.promptLibrary,
+        this.c.promptFiles,
         el(this.footer, "div", undefined, "st-actions st-prompt-footer"),
       );
     }
@@ -2540,6 +2577,9 @@ class MirrorsModal extends Modal {
     this.qualityDraft = QUALITY.includes(this.editorProfile?.quality as any) ? this.editorProfile!.quality! : "fast";
     this.editorPreserveFormattingDraft = this.editorProfile?.preserveFormatting;
     this.editorFormattingGuideDraft = this.editorProfile?.formattingGuide;
+    // Each source has a distinct identity header. Start at its top so a prior
+    // screen's scroll position cannot hide the source name and vault path.
+    this.body.scrollTop = 0;
     this.screen = "editor";
     this.render();
   }
@@ -2553,7 +2593,7 @@ class MirrorsModal extends Modal {
       el(notice, "strong", "Synced settings need review");
       el(notice, "p", "Close this form, then resolve the conflict on the source row. This keeps the current form draft intact.", "st-caption");
     }
-    const singleNotebookSource = r.source.toLowerCase().endsWith(".note");
+    const singleNotebookSource = !!sourceFormat(r.source, this.isDesktop() ? "desktop" : "nomad");
     const identity = el(root, "section", undefined, "st-source-identity");
     const icon = el(identity, "span", undefined, "st-source-icon");
     icon.setAttribute("aria-hidden", "true");
@@ -2594,14 +2634,55 @@ class MirrorsModal extends Modal {
         ? "Turn off to keep the transcript but stop future updates. Turn on to include this notebook again."
         : "Turn off to keep saved transcripts but stop future updates.",
     );
+    const promptOverrides = this.configurationDisclosure(root, this.sourceDisclosures, "prompts", "Prompts and diagrams", "st-source-prompts");
+    for (const scope of ["recognition", "cleanup", "diagram"] as const) {
+      const field = el(promptOverrides, "div", undefined, "st-run-options-prompt st-source-prompt-binding");
+      const selector = renderPromptFileSelect({
+        container: field, scope, port: this.c.promptFiles, value: r.promptFiles?.[scope],
+        label: `${scope[0].toUpperCase()}${scope.slice(1)} prompt note`,
+        onChange: (value) => {
+          const bindings = { ...(r.promptFiles ?? {}) };
+          if (value) bindings[scope] = value; else delete bindings[scope];
+          r.promptFiles = Object.keys(bindings).length ? bindings : undefined;
+        },
+      });
+      if (selector) selector.disabled = !this.c.promptFiles;
+    }
+    const sourceDiagrams = r.diagrams as { mode?: "off" | "extract" | "generate"; preferGenerated?: boolean } | undefined;
+    const modeField = el(promptOverrides, "div", undefined, "setting-item-control st-diagram-mode");
+    const modeLabel = el(modeField, "label", "Source diagram handling", "setting-item-name");
+    const modeSelect = el(modeField, "select", undefined, "dropdown");
+    modeSelect.setAttribute("aria-label", "Source diagram handling");
+    for (const [value, label] of [["", "Inherit default"], ["off", "Off"], ["extract", "Extract source diagrams"], ["generate", "Generate diagram images"]]) {
+      const option = el(modeSelect, "option", label); option.value = value;
+    }
+    modeSelect.value = sourceDiagrams?.mode ?? "";
+    modeLabel.htmlFor = modeSelect.id || (modeSelect.id = "st-source-diagram-mode");
+    modeSelect.addEventListener("change", () => {
+      const current = { ...(r.diagrams ?? {}) };
+      if (modeSelect.value) current.mode = modeSelect.value as NonNullable<typeof current.mode>; else delete current.mode;
+      r.diagrams = Object.keys(current).length ? current : undefined;
+    });
+    this.toggle(promptOverrides, "Prefer generated diagrams", sourceDiagrams?.preferGenerated === true, (value) => {
+      const current = { ...(r.diagrams ?? {}) };
+      if (value) current.preferGenerated = true; else delete current.preferGenerated;
+      r.diagrams = Object.keys(current).length ? current : undefined;
+    }, "When both are available, use generated images instead of source diagrams.");
 
-    if (!r.source.toLowerCase().endsWith(".note")) {
+    if (!singleNotebookSource) {
       const whatToMirror = el(sourceSection, "div", undefined, "st-source-scope");
       this.toggle(
         whatToMirror,
         "Include subfolders",
         r.recursive,
         (v) => (r.recursive = v),
+      );
+      if (this.isDesktop()) this.toggle(
+        whatToMirror,
+        "Include PDFs and images",
+        r.includeDocuments === true,
+        (value) => { if (value) r.includeDocuments = true; else delete r.includeDocuments; },
+        "Off keeps this folder limited to Supernote notebooks. Generated transcript attachments and support files are excluded.",
       );
       const selection = el(whatToMirror, "div", undefined, "st-selection-choice");
       el(selection, "p", "Included notebooks", "st-caption");
@@ -2712,6 +2793,7 @@ class MirrorsModal extends Modal {
       "Automatic checks",
     );
     const sourceProfile = el(transcription, "section", undefined, "st-source-profile-mode");
+    el(sourceProfile, "h3", "Recognition profile", "st-subsection-heading");
     this.toggle(
       sourceProfile,
       "Use source-specific recognition settings",
@@ -2787,6 +2869,7 @@ class MirrorsModal extends Modal {
       (v) => (this.prompt = v),
     );
     const glossary = el(instructions, "div", undefined, "st-glossary-section");
+    el(glossary, "h3", "Reference files", "st-subsection-heading");
     const gl = el(glossary, "div", undefined, "st-glossary-list");
     if (this.glossaries.length) this.showGlossaries(gl);
     btn(
@@ -2818,7 +2901,7 @@ class MirrorsModal extends Modal {
       () => this.removeRule(),
       "st-button st-danger",
     );
-    this.organizeFormRows(root, ".st-form-section > .st-check-row, .st-source-header > .st-check-row, .st-source-profile-mode > .st-check-row, .st-source-profile-overrides > .st-field, .st-source-advanced-fields > .st-field, .st-source-scope > .st-check-row, .st-guidance-section > .st-field, .st-output-choice > .st-field, .st-digest-settings > :is(.st-field, .st-check-row)");
+    this.organizeFormRows(root, ".st-form-section > .st-check-row, .st-source-header > .st-check-row, .st-source-profile-mode > .st-check-row, .st-source-profile-overrides > .st-field, .st-source-advanced-fields > .st-field, .st-source-scope > .st-check-row, .st-guidance-section > .st-field, .st-output-choice > .st-field, .st-digest-settings > :is(.st-field, .st-check-row), .st-source-exclusions > .st-field");
     const actions = el(this.footer, "div", undefined, "st-actions");
     btn(actions, "Cancel", () => this.finishSourceEditor(), "st-button st-text-button");
     btn(actions, "Save", () => void this.saveRule(), "st-button st-primary");
@@ -3189,7 +3272,8 @@ class MirrorsModal extends Modal {
       enabled: true,
       source: path,
       output: (this.c.config as typeof this.c.config & { defaultOutput?: string }).defaultOutput ?? TRANSCRIPTS_ROOT,
-      recursive: !path.toLowerCase().endsWith(".note"),
+      recursive: !sourceFormat(path, this.isDesktop() ? "desktop" : "nomad"),
+      ...(this.isDesktop() && !sourceFormat(path, "desktop") ? { includeDocuments: true } : {}),
       exclude: [],
       profileId: p.id,
     };
@@ -3243,7 +3327,8 @@ class MirrorsModal extends Modal {
         enabled: true,
         source,
         output: (this.c.config as typeof this.c.config & { defaultOutput?: string }).defaultOutput ?? TRANSCRIPTS_ROOT,
-        recursive: !source.toLowerCase().endsWith(".note"),
+        recursive: !sourceFormat(source, this.isDesktop() ? "desktop" : "nomad"),
+        ...(this.isDesktop() && !sourceFormat(source, "desktop") ? { includeDocuments: true } : {}),
         exclude: [],
         profileId: profile.id,
       };
@@ -3433,7 +3518,7 @@ class MirrorsModal extends Modal {
         this.sourcePathDraft,
         (v) => (this.sourcePathDraft = v),
       );
-      path.placeholder = "Absolute folder or .note path";
+      path.placeholder = this.isDesktop() ? "Absolute folder or supported file path" : "Absolute folder or .note path";
       path.disabled = this.browserRegistering;
       const pathAction = btn(pathControls, "Open folder", () => {
         const value = this.sourcePathDraft.trim();
@@ -3442,7 +3527,7 @@ class MirrorsModal extends Modal {
           this.render();
           return;
         }
-        if (value.toLowerCase().endsWith(".note")) {
+        if (sourceFormat(value, this.isDesktop() ? "desktop" : "nomad")) {
           if (this.browserFrom !== "edit") {
             try {
               this.browserSelection = { path: normalizeBrowserPath(value), kind: "file" };
@@ -3453,11 +3538,11 @@ class MirrorsModal extends Modal {
         } else this.browseTypedPath();
       }, "st-button st-text-button");
       const updatePathAction = () => {
-        const isNotebook = this.sourcePathDraft.trim().toLowerCase().endsWith(".note");
+        const isNotebook = !!sourceFormat(this.sourcePathDraft.trim(), this.isDesktop() ? "desktop" : "nomad");
         setText(
           pathAction,
           isNotebook
-            ? this.browserFrom !== "edit" ? "Select notebook" : "Use notebook"
+            ? this.browserFrom !== "edit" ? "Select file" : "Use file"
             : "Open folder",
         );
       };
@@ -3472,7 +3557,7 @@ class MirrorsModal extends Modal {
         selection,
         draft: this.transcriptionOptionsDraft,
         profiles: this.c.config.profiles,
-        promptLibrary: this.c.promptLibrary,
+        promptFiles: this.c.promptFiles,
         allowOutputOverride: !this.selectionHasBoundOutput(selection),
         disabled: this.browserRegistering,
         onChange: (patch) => this.updateTranscriptionOptions(patch),
@@ -3485,7 +3570,7 @@ class MirrorsModal extends Modal {
     const actions = el(this.footer, "div", undefined, `st-actions${this.browserFrom !== "edit" ? " st-source-picker-footer" : ""}`);
     if (this.browserFrom === "add") {
       const target = this.browserSelection?.path ?? this.browserPath;
-      const label = el(actions, "small", `${this.browserSelection ? "Notebook" : "Folder"} · ${base(target)}`, "st-caption st-browser-action-note st-source-picker-target");
+      const label = el(actions, "small", `${this.browserSelection ? "File" : "Folder"} · ${base(target)}`, "st-caption st-browser-action-note st-source-picker-target");
       label.title = this.sourceLabel(target);
       const add = btn(actions, this.browserRegistering ? "Adding source…" : "Add source", () => {
         void this.registerBrowserSource();
@@ -3496,7 +3581,7 @@ class MirrorsModal extends Modal {
       add.dataset.sourceTarget = target;
     } else if (this.browserFrom === "transcribe") {
       const target = this.browserSelection?.path ?? this.browserPath;
-      const label = el(actions, "small", `${this.browserSelection ? "Notebook" : "Folder"} · ${base(target)}`, "st-caption st-browser-action-note st-source-picker-target");
+      const label = el(actions, "small", `${this.browserSelection ? "File" : "Folder"} · ${base(target)}`, "st-caption st-browser-action-note st-source-picker-target");
       label.title = this.sourceLabel(target);
       const run = btn(actions, this.browserRegistering ? "Starting transcription…" : "Transcribe", () => {
         void this.transcribeBrowserSelection();
@@ -3531,10 +3616,10 @@ class MirrorsModal extends Modal {
     const error = el(root, "p", this.browserError, "st-error");
     const list = el(root, "div", undefined, "st-browser-list st-browser-results");
     list.setAttribute("role", "list");
-    list.setAttribute("aria-label", "Folders and notebooks");
+    list.setAttribute("aria-label", "Folders and supported files");
     list.setAttribute("aria-live", "polite");
     list.setAttribute("aria-busy", "true");
-    el(list, "p", "Loading folders and notebooks…", "st-empty st-browser-loading");
+    el(list, "p", "Loading folders and files…", "st-empty st-browser-loading");
     try {
       const fs = this.isDesktop()
         ? require("fs").promises
@@ -3572,7 +3657,14 @@ class MirrorsModal extends Modal {
               /* Unknown non-note entries are hidden. */
             }
           }
-          const entryType = browserEntryType(item, type);
+          const basicType = browserEntryType(item, type);
+          const regularFile = basicType === "file" || type === "file" ||
+            (typeof item !== "string" && typeof item.isFile === "function" && item.isFile());
+          const entryType = basicType === "directory"
+            ? basicType
+            : regularFile && sourceFormat(path, this.isDesktop() ? "desktop" : "nomad")
+              ? "file"
+              : undefined;
           if (!entryType) return null;
           return { name, path, type: entryType };
         }),
@@ -3641,7 +3733,7 @@ class MirrorsModal extends Modal {
         button.disabled = this.browserRegistering;
         button.setAttribute("aria-label", directory
           ? `Open folder ${entry.name}`
-          : `Select notebook ${entry.name}`);
+          : `Select file ${entry.name}`);
         if (!directory && this.browserFrom !== "edit")
           button.setAttribute("aria-pressed", String(this.browserSelection?.path === entry.path));
         const glyph = el(button, "span", undefined, "st-source-icon");
@@ -3669,7 +3761,7 @@ class MirrorsModal extends Modal {
         }
       }
       if (!visible.length)
-        el(list, "p", "No notebooks or folders here.", "st-empty st-browser-empty");
+        el(list, "p", "No supported files or folders here.", "st-empty st-browser-empty");
       list.addEventListener("keydown", (event: KeyboardEvent) => {
         if (this.browserRegistering) return;
         const entries = Array.from(list.querySelectorAll("button.st-browser-entry")) as HTMLButtonElement[];
@@ -3721,19 +3813,19 @@ class MirrorsModal extends Modal {
     const parts = this.outputPickerPath.split("/").filter(Boolean);
     if (parts.length) {
       const breadcrumbs = el(root, "nav", undefined, "st-browser-breadcrumbs");
-      breadcrumbs.setAttribute("aria-label", this.folderPickerPurpose === "support" ? "Support folder path" : "Output folder path");
+      breadcrumbs.setAttribute("aria-label", ["support", "prompts"].includes(this.folderPickerPurpose) ? "Vault folder path" : "Output folder path");
       const up = btn(breadcrumbs, "Up", () => {
         this.outputPickerPath = parts.slice(0, -1).join("/");
         this.render();
       }, "st-browser-crumb st-browser-up");
-      const rootLabel = this.folderPickerPurpose === "support" ? "vault root" : "output root";
+      const rootLabel = ["support", "prompts"].includes(this.folderPickerPurpose) ? "vault root" : "output root";
       up.setAttribute("aria-label", `Up to ${parts.length > 1 ? parts.slice(0, -1).join("/") : rootLabel}`);
-      const rootCrumb = btn(breadcrumbs, this.folderPickerPurpose === "support" ? "Vault root" : "Output root", () => {
+      const rootCrumb = btn(breadcrumbs, ["support", "prompts"].includes(this.folderPickerPurpose) ? "Vault root" : "Output root", () => {
         this.outputPickerPath = "";
         this.render();
       }, "st-browser-crumb st-browser-root");
-      rootCrumb.setAttribute("aria-label", this.folderPickerPurpose === "support" ? "Browse from vault root" : "Choose output folder root");
-      rootCrumb.setAttribute("title", this.folderPickerPurpose === "support" ? "Return to the vault root" : "Return to the output folder root");
+      rootCrumb.setAttribute("aria-label", ["support", "prompts"].includes(this.folderPickerPurpose) ? "Browse from vault root" : "Choose output folder root");
+      rootCrumb.setAttribute("title", ["support", "prompts"].includes(this.folderPickerPurpose) ? "Return to the vault root" : "Return to the output folder root");
       for (let index = 0; index < parts.length; index++) {
         el(breadcrumbs, "span", "›", "st-browser-separator");
         const path = parts.slice(0, index + 1).join("/");
@@ -3755,6 +3847,7 @@ class MirrorsModal extends Modal {
         this.screen = this.folderPickerPurpose === "output" ? "editor" : "settings";
         if (this.folderPickerPurpose === "support") this.settingsTab = "storage";
         if (this.folderPickerPurpose === "default-output") this.settingsTab = "connection";
+        if (this.folderPickerPurpose === "daily-digest" || this.folderPickerPurpose === "prompts") this.settingsTab = "storage";
         this.render();
       },
       "st-button st-text-button",
@@ -3777,6 +3870,18 @@ class MirrorsModal extends Modal {
           if (!d) return;
           d.defaultOutput = this.outputPickerPath;
           this.settingsTab = "connection";
+          this.screen = "settings";
+        } else if (this.folderPickerPurpose === "daily-digest") {
+          const d = this.settingsDraft;
+          if (!d) return;
+          d.dailyDigest.folder = this.outputPickerPath;
+          this.settingsTab = "storage";
+          this.screen = "settings";
+        } else if (this.folderPickerPurpose === "prompts") {
+          const d = this.settingsDraft;
+          if (!d) return;
+          d.promptFolder = this.outputPickerPath;
+          this.settingsTab = "storage";
           this.screen = "settings";
         } else {
           if (!this.editorRule) return;
@@ -3831,7 +3936,8 @@ class MirrorsModal extends Modal {
         return;
       allFolders = [...new Set(result.folders)]
         .filter(
-          (folder) => !folder.split("/").some((part) => part.startsWith(".")) && !this.isOperationalDataPath(this.outputPickerPath ? `${this.outputPickerPath}/${folder}` : folder),
+          (folder) => !folder.split("/").some((part) => part.startsWith(".")) &&
+            (this.folderPickerPurpose === "prompts" || !this.isOperationalDataPath(this.outputPickerPath ? `${this.outputPickerPath}/${folder}` : folder)),
         )
         .sort((a, b) => a.localeCompare(b));
       drawFolders(allFolders);
@@ -3853,7 +3959,7 @@ class MirrorsModal extends Modal {
     const path = [parentPath, name].filter(Boolean).join("/");
     try {
       validateDestination(path);
-      if (this.isOperationalDataPath(path)) throw new Error("This folder is reserved for plugin data.");
+      if (this.isOperationalDataPath(path) && this.folderPickerPurpose !== "prompts") throw new Error("This folder is reserved for plugin data.");
       if (this.app.vault.getAbstractFileByPath(path))
         throw new Error("A file or folder with that name already exists here.");
       this.outputFolderCreateBusy = true;
@@ -3955,8 +4061,8 @@ class MirrorsModal extends Modal {
   private browseTypedPath() {
     try {
       const path = normalizeBrowserPath(this.sourcePathDraft);
-      if (path.toLowerCase().endsWith(".note")) {
-        this.browserError = "This is a notebook file. Use this path to select the notebook.";
+      if (sourceFormat(path, this.isDesktop() ? "desktop" : "nomad")) {
+        this.browserError = "This is a supported file. Use this path to select it.";
       } else {
         this.browserPath = path;
         this.browserSelection = undefined;
@@ -3983,7 +4089,8 @@ class MirrorsModal extends Modal {
     }
     if (this.browserFrom === "add") this.addSource(path);
     else if (this.editorRule) {
-      this.editorRule.recursive = path.toLowerCase().endsWith(".note") ? false : this.editorRule.source.toLowerCase().endsWith(".note") ? true : this.editorRule.recursive;
+      const platform = this.isDesktop() ? "desktop" : "nomad";
+      this.editorRule.recursive = sourceFormat(path, platform) ? false : sourceFormat(this.editorRule.source, platform) ? true : this.editorRule.recursive;
       this.editorRule.source = path;
       this.renderEditorScreen();
     }
@@ -4280,9 +4387,8 @@ class MirrorsModal extends Modal {
           originalField.replaceWith(field);
           while(originalField.firstChild)field.appendChild(originalField.firstChild);
           addressInput.id=`st-pairing-address-${crypto.randomUUID()}`;
-          const caption=field.querySelector("span")!;
-          const label=el(field,"label",caption.textContent??"Desktop address");
-          label.htmlFor=addressInput.id;caption.replaceWith(label);
+          const label=field.querySelector(":scope > label") as HTMLLabelElement;
+          label.htmlFor=addressInput.id;
           const row=el(field,"div",undefined,"st-pairing-discover-row");
           row.appendChild(addressInput);
           const results=el(pairingSection,"div",undefined,"st-pairing-discovery-results");
@@ -4355,7 +4461,7 @@ class MirrorsModal extends Modal {
         }
         if (isDesktop) {
           btn(
-            connection,
+            signInActions,
             status?.needsSignIn ? "Reconnect ChatGPT account" : "Connect ChatGPT account",
             () => runSubscriptionAction(controller.connectSubscription),
             "st-button st-text-button",
@@ -4456,13 +4562,56 @@ class MirrorsModal extends Modal {
     }
     const libraryHeader = el(library, "div", undefined, "st-settings-action-row");
     el(libraryHeader, "h2", "Prompts", "st-section-heading");
-    if (this.c.promptLibrary)
+    if (this.c.promptFiles)
       btn(libraryHeader, "Open prompt library", () => { this.screen = "prompts"; this.render(); }, "st-button st-text-button st-prompt-library-open");
     else
       el(library, "p", "Saved prompt templates are unavailable.", "st-caption");
-    const cleanupDefaults = this.configurationDisclosure(library, this.settingsDisclosures, "cleanup", "Default cleanup instructions", "st-cleanup-defaults");
+    const cleanupDefaults = this.configurationDisclosure(library, this.settingsDisclosures, "cleanup", "Legacy cleanup instructions", "st-cleanup-defaults");
+    cleanupDefaults.hidden = !!d.promptFiles.cleanup;
     const defaultCleanupPrompt = this.textarea(cleanupDefaults, "Default cleanup instructions", d.cleanupPrompt, (value) => { d.cleanupPrompt = value; });
+    const cleanupPromptLabel = defaultCleanupPrompt.parentElement?.querySelector<HTMLLabelElement>("label");
+    if (cleanupPromptLabel) cleanupPromptLabel.hidden = true;
+    defaultCleanupPrompt.setAttribute("aria-label", "Default cleanup instructions");
     defaultCleanupPrompt.maxLength = 20000;
+    for (const scope of ["recognition", "cleanup", "diagram"] as const) {
+      const field = el(library, "div", undefined, "st-run-options-prompt st-prompt-default-field");
+      const select = renderPromptFileSelect({
+        container: field, scope, port: this.c.promptFiles,
+        value: d.promptFiles[scope],
+        label: `${scope[0].toUpperCase()}${scope.slice(1)} prompt note`,
+        emptyLabel: "No default prompt",
+        onChange: (value) => {
+          if (value) d.promptFiles[scope] = value; else delete d.promptFiles[scope];
+          if (scope === "cleanup") cleanupDefaults.hidden = !!value;
+        },
+      });
+      if (select) select.disabled = !this.c.promptFiles;
+    }
+    const diagrams = el(recognitionPanel, "section", undefined, "st-settings-section st-diagram-settings st-configuration-card");
+    el(diagrams, "h2", "Diagrams", "st-section-heading");
+    const modeField = el(diagrams, "div", undefined, "setting-item-control st-diagram-mode");
+    const modeLabel = el(modeField, "label", "Diagram handling", "setting-item-name");
+    const modeSelect = el(modeField, "select", undefined, "dropdown");
+    modeSelect.setAttribute("aria-label", "Diagram handling");
+    for (const [value, label] of [["off", "Off"], ["extract", "Extract source diagrams"], ["generate", "Generate diagram images"]]) {
+      const option = el(modeSelect, "option", label); option.value = value;
+    }
+    modeSelect.value = d.diagramMode;
+    modeSelect.addEventListener("change", () => { d.diagramMode = modeSelect.value as typeof d.diagramMode; });
+    modeLabel.htmlFor = modeSelect.id || (modeSelect.id = "st-diagram-mode");
+    this.toggle(diagrams, "Prefer generated diagrams", d.diagramPreferGenerated,
+      (value) => { d.diagramPreferGenerated = value; }, "When both are available, use generated images instead of source diagrams.");
+    const imageSettings = this.configurationDisclosure(diagrams, this.settingsDisclosures, "diagram-image", "Image generation settings");
+    el(imageSettings, "p", "Images use a separate API key and a daily request limit on this device.", "st-caption");
+    this.text(imageSettings, "Image endpoint", d.diagramImage.endpoint, (value) => { d.diagramImage.endpoint = value; });
+    this.text(imageSettings, "Image model", d.diagramImage.model, (value) => { d.diagramImage.model = value; });
+    this.number(imageSettings, "Daily image requests", d.diagramImage.dailyLimit, 0, 100, (value) => { d.diagramImage.dailyLimit = value; });
+    const imageKey = this.input(imageSettings, "Image API key", d.diagramImageApiKey, "password", (value) => { d.diagramImageApiKey = value; }, "Stored on this device only.");
+    imageKey.autocomplete = "new-password";
+    if (!d.diagramImageApiKey) {
+      const hint = el(imageSettings, "p", "Add a device-local key to enable image generation.", "st-caption");
+      hint.setAttribute("role", "note");
+    }
     const presentation = el(recognitionPanel, "section", undefined, "st-settings-section st-settings-presentation st-configuration-card");
     el(presentation, "h2", "Appearance", "st-section-heading");
     const pageHeadings = this.toggle(
@@ -4477,6 +4626,19 @@ class MirrorsModal extends Modal {
     pageHeadings.disabled = (general?.preserveFormatting ?? true) === true;
     const storage = el(storagePanel, "section", undefined, "st-settings-section st-settings-storage st-configuration-card");
     el(storage, "h2", "Support files", "st-section-heading");
+    const promptFolderInput = this.text(storage, "Prompt library folder", d.promptFolder, (value) => { d.promptFolder = value; }, "Vault folder for prompt Markdown notes.");
+    const promptFolderField = promptFolderInput.closest<HTMLElement>(".st-field");
+    promptFolderField?.classList.add("st-support-folder-field");
+    const promptFolderControls = el(promptFolderField ?? storage, "div", undefined, "st-support-folder-controls");
+    promptFolderControls.append(promptFolderInput);
+    btn(promptFolderControls, "Choose folder", () => {
+      this.folderPickerPurpose = "prompts";
+      this.outputPickerPath = d.promptFolder;
+      this.outputFolderSearch = "";
+      this.browserError = "";
+      this.screen = "output-folders";
+      this.render();
+    }, "st-button st-text-button st-prompt-folder-choose");
     const supportFolderInput = this.text(
       storage,
       "Support folder",
@@ -4510,10 +4672,34 @@ class MirrorsModal extends Modal {
       (value) => { d.excludeSupportFilesFromSearch = value; },
       "Keeps plugin data out of native Search and Quick Switcher results. It does not affect transcript files.",
     );
+    const digest = el(storagePanel, "section", undefined, "st-settings-section st-daily-digest st-configuration-card");
+    el(digest, "h2", "Daily digest", "st-section-heading");
+    this.toggle(digest, "Create a daily digest", d.dailyDigest.enabled, (value) => { d.dailyDigest.enabled = value; }, "At the selected local hour, create a note for the previous day with local links and excerpts from transcripts changed that day. This does not use AI.");
+    const digestFolder = this.text(digest, "Digest folder", d.dailyDigest.folder, (value) => { d.dailyDigest.folder = value; }, "Vault folder for daily notes.");
+    const digestFolderField = digestFolder.closest<HTMLElement>(".st-field");
+    digestFolderField?.classList.add("st-daily-digest-folder-field");
+    const digestFolderControls = el(digestFolderField ?? digest, "div", undefined, "st-output-folder-controls");
+    digestFolderControls.append(digestFolder);
+    btn(digestFolderControls, "Choose folder", () => {
+      this.folderPickerPurpose = "daily-digest";
+      this.outputPickerPath = "";
+      this.outputFolderSearch = "";
+      this.browserError = "";
+      this.screen = "output-folders";
+      this.render();
+    }, "st-button st-text-button");
+    this.number(digest, "Create at local hour", d.dailyDigest.hour, 0, 23, (value) => { d.dailyDigest.hour = value; });
+    const digestStatus = this.c.dailyDigestStatus;
+    if (digestStatus) {
+      const status = el(digest, "p", digestStatus.issue ?? digestStatus.message, digestStatus.issue ? "st-error" : "st-caption");
+      status.setAttribute("role", "status");
+      if (digestStatus.issue && this.c.retryDailyDigest)
+        btn(digest, "Check now", () => safe(this.c.retryDailyDigest!()), "st-button st-text-button");
+    }
     const savedData = el(storagePanel, "section", undefined, "st-settings-section st-configuration-card st-settings-action-row");
     el(savedData, "h2", "Saved data", "st-section-heading");
     btn(savedData, "Review storage", () => this.openStorage(), "st-button st-text-button st-review-storage");
-    this.organizeFormRows(root, ".st-settings-section > .st-field, .st-settings-section > .st-check-row");
+    this.organizeFormRows(root, ".st-settings-section > .st-field, .st-settings-section > .st-check-row, .st-settings-disclosure > .st-field, .st-nomad-pairing > .st-field");
     const actions = el(this.footer, "div", undefined, "st-actions");
     btn(
       actions,
@@ -4539,15 +4725,25 @@ class MirrorsModal extends Modal {
             setStoragePreferences?: (prefs: { hideInExplorer: boolean; excludeFromSearch: boolean }) => Promise<void>;
           };
           const supportFolder = d.supportFolder.trim().replace(/\\/g, "/").replace(/\/+$/, "");
+          const promptFolder = d.promptFolder.trim().replace(/\\/g, "/").replace(/\/+$/, "");
           const defaultOutput = d.defaultOutput.trim().replace(/\\/g, "/").replace(/\/+$/, "");
+          const dailyDigest = {
+            enabled: d.dailyDigest.enabled,
+            folder: d.dailyDigest.folder.trim().replace(/\\/g, "/").replace(/\/+$/, ""),
+            hour: Math.max(0, Math.min(23, Math.round(d.dailyDigest.hour))),
+          };
           try {
             validateDestination(supportFolder);
+            validateDestination(promptFolder);
             const currentSupportFolder = this.supportFolderPath();
             if (this.isOperationalDataPath(supportFolder) && supportFolder.toLowerCase() !== currentSupportFolder.toLowerCase() && supportFolder.toLowerCase() !== "_supernote")
               throw new Error("Choose a folder outside reserved plugin data locations.");
             validateDestination(defaultOutput);
             if (this.isOperationalDataPath(defaultOutput))
               throw new Error("Choose a transcript folder outside reserved plugin data locations.");
+            validateDestination(dailyDigest.folder);
+            if (this.isOperationalDataPath(dailyDigest.folder))
+              throw new Error("Choose a daily digest folder outside reserved plugin data locations.");
           } catch (error) {
               new Notice(`Invalid folder setting: ${err(error)}`);
             this.setFormControlsDisabled(false);
@@ -4555,6 +4751,7 @@ class MirrorsModal extends Modal {
           }
           d.supportFolder = supportFolder;
           d.defaultOutput = defaultOutput;
+          d.dailyDigest = dailyDigest;
           const currentStoragePreferences = controller.storagePreferences?.() ?? {
             hideInExplorer: true,
             excludeFromSearch: true,
@@ -4592,7 +4789,13 @@ class MirrorsModal extends Modal {
             automaticCheck: (this.c.config as typeof this.c.config & { automaticCheck?: "new" | "recent" | "all" }).automaticCheck,
             automaticCheckRecentPages: (this.c.config as typeof this.c.config & { automaticCheckRecentPages?: number }).automaticCheckRecentPages,
             supportFolder: (this.c.config as typeof this.c.config & { supportFolder?: string }).supportFolder,
+            promptFolder: (this.c.config as typeof this.c.config & { promptFolder?: string }).promptFolder,
+            promptFiles: (this.c.config as typeof this.c.config & { promptFiles?: typeof d.promptFiles }).promptFiles,
+            diagrams: (this.c.config as typeof this.c.config & { diagrams?: { mode?: typeof d.diagramMode; preferGenerated?: boolean } }).diagrams,
+            diagramImage: (this.c.config as typeof this.c.config & { diagramImage?: typeof d.diagramImage }).diagramImage,
+            diagramImageApiKey: this.c.diagramImageApiKey,
             defaultOutput: (this.c.config as typeof this.c.config & { defaultOutput?: string }).defaultOutput,
+            dailyDigest: (this.c.config as typeof this.c.config & { dailyDigest?: { enabled: boolean; folder: string; hour: number } }).dailyDigest,
           };
           const editedCleanup = d.cleanupPrompt !== this.settingsCleanupPromptBaseline;
           const currentCleanup = previous.cleanupPrompt ?? DEFAULT_CLEANUP_PROMPT;
@@ -4621,8 +4824,17 @@ class MirrorsModal extends Modal {
           automaticConfig.automaticCheckRecentPages = d.automaticCheckRecentPages === 5 ? undefined : d.automaticCheckRecentPages;
           const storageConfig = this.c.config as typeof this.c.config & { supportFolder?: string };
           storageConfig.supportFolder = supportFolder === "_supernote" ? undefined : supportFolder;
+          const promptConfig = this.c.config as typeof this.c.config & { promptFolder?: string; promptFiles?: typeof d.promptFiles; diagrams?: { mode?: typeof d.diagramMode; preferGenerated?: boolean }; diagramImage?: typeof d.diagramImage };
+          promptConfig.promptFolder = promptFolder === "_supernote/Prompts" ? undefined : promptFolder;
+          promptConfig.promptFiles = Object.keys(d.promptFiles).length ? { ...d.promptFiles } : undefined;
+          promptConfig.diagrams = { mode: d.diagramMode === "off" ? undefined : d.diagramMode, preferGenerated: d.diagramPreferGenerated || undefined };
+          promptConfig.diagramImage = { ...d.diagramImage };
+          this.c.diagramImageApiKey = d.diagramImageApiKey;
+          this.c.saveDiagramImageSettings?.(d.diagramImage);
           const outputConfig = this.c.config as typeof this.c.config & { defaultOutput?: string };
           outputConfig.defaultOutput = defaultOutput === TRANSCRIPTS_ROOT ? undefined : defaultOutput;
+          const digestConfig = this.c.config as typeof this.c.config & { dailyDigest?: { enabled: boolean; folder: string; hour: number } };
+          digestConfig.dailyDigest = dailyDigest;
           let configSaved = false;
           try {
             await this.saveConfigQueued();
@@ -4659,8 +4871,16 @@ class MirrorsModal extends Modal {
               automaticConfig.automaticCheckRecentPages = previous.automaticCheckRecentPages;
             if (storageConfig.supportFolder === (supportFolder === "_supernote" ? undefined : supportFolder))
               storageConfig.supportFolder = previous.supportFolder;
+            if (promptConfig.promptFolder === (promptFolder === "_supernote/Prompts" ? undefined : promptFolder)) promptConfig.promptFolder = previous.promptFolder;
+            if (JSON.stringify(promptConfig.promptFiles) === JSON.stringify(d.promptFiles)) promptConfig.promptFiles = previous.promptFiles;
+            if (JSON.stringify(promptConfig.diagrams) === JSON.stringify({ mode: d.diagramMode === "off" ? undefined : d.diagramMode, preferGenerated: d.diagramPreferGenerated || undefined })) promptConfig.diagrams = previous.diagrams;
+            if (JSON.stringify(promptConfig.diagramImage) === JSON.stringify(d.diagramImage)) promptConfig.diagramImage = previous.diagramImage;
+            if (this.c.diagramImageApiKey === d.diagramImageApiKey) this.c.diagramImageApiKey = previous.diagramImageApiKey;
+            if (previous.diagramImage) this.c.saveDiagramImageSettings?.(previous.diagramImage);
             if (outputConfig.defaultOutput === (defaultOutput === TRANSCRIPTS_ROOT ? undefined : defaultOutput))
               outputConfig.defaultOutput = previous.defaultOutput;
+            if (JSON.stringify(digestConfig.dailyDigest) === JSON.stringify(dailyDigest))
+              digestConfig.dailyDigest = previous.dailyDigest;
             new Notice(err(error));
           } finally {
             this.setFormControlsDisabled(false);
@@ -4785,7 +5005,7 @@ class MirrorsModal extends Modal {
     }
   }
   private renderCosts() {
-    const root = el(this.body, "section", undefined, "st-cost-screen");
+    const root = el(this.body, "section", undefined, "st-form st-form-layout st-cost-screen");
     const controller = this.c as Controller & {
       provider?: "api" | "subscription";
       subscriptionUsage?: {
@@ -4848,6 +5068,7 @@ class MirrorsModal extends Modal {
       const actions = el(this.footer, "div", undefined, "st-actions");
       btn(actions, "Cancel", () => this.goBack(), "st-button st-text-button");
       btn(actions, "Save", () => safe(this.c.saveCostSettings(settings).then(() => this.goBack())), "st-button st-primary");
+      this.organizeFormRows(root, ".st-field");
       return;
     }
     this.costLive = el(root, "section", undefined, "st-cost-live");
@@ -5117,6 +5338,7 @@ class MirrorsModal extends Modal {
       },
       "st-button st-primary",
     );
+    this.organizeFormRows(root, ".st-field");
   }
   private refreshCosts() {
     const root = this.costLive;
@@ -5362,6 +5584,68 @@ class MirrorsModal extends Modal {
     if (deviceOcrPages) {
       el(technical, "p", `Device OCR is available for ${deviceOcrPages} page${deviceOcrPages === 1 ? "" : "s"}; it is separate from saved AI recognition.`, "st-caption");
     }
+    this.renderDiagramEvidence(state.source);
+  }
+  private renderDiagramEvidence(source: string) {
+    const controller = this.c;
+    if (!controller.diagramEntries) return;
+    const entries = controller.diagramEntries(source);
+    const state = this.displayStore.notebooks[source];
+    const pageIssues = state?.desired.flatMap((page) => {
+      const recognition = state.pages[page.id]?.recognition;
+      return recognition?.diagramIssue ? [{ number: page.number, issue: recognition.diagramIssue }] : [];
+    }) ?? [];
+    if (!entries.length && !pageIssues.length) return;
+    const section = el(this.body, "section", undefined, "st-diagram-evidence st-configuration-card");
+    el(section, "h2", "Diagram evidence", "st-section-heading");
+    el(section, "p", "Review the source diagram evidence captured with each page. Adjust its crop or choose the generated version when available. Diagram handling applies to new and re-recognized pages; enabling it does not re-run cached recognition. Use Re-recognize for older pages.", "st-caption");
+    for (const issue of pageIssues) {
+      const alert = el(section, "p", `Page ${issue.number}: ${issue.issue}`, "st-caption st-diagram-evidence-issue");
+      alert.setAttribute("role", "status");
+    }
+    for (const entry of entries) {
+      const page = state?.desired.find((candidate) => candidate.id === entry.pageId);
+      const card = el(section, "article", undefined, "st-diagram-evidence-card");
+      el(card, "h3", page ? `Page ${page.number}` : "Diagram", "st-diagram-evidence-title");
+      const preview = el(card, "div", undefined, "st-diagram-evidence-previews");
+      const original = el(preview, "figure", undefined, "st-diagram-evidence-version");
+      const originalImage = el(original, "img") as HTMLImageElement;
+      originalImage.src = this.app.vault.adapter.getResourcePath(entry.originalPath);
+      originalImage.alt = `Original diagram evidence${page ? ` from page ${page.number}` : ""}`;
+      el(original, "figcaption", "Original source evidence");
+      btn(original, "Open original", () => safe(this.c.openOutput(entry.originalPath)), "st-button st-text-button");
+      if (entry.generatedPath) {
+        const generated = el(preview, "figure", undefined, `st-diagram-evidence-version${entry.selected === "generated" ? " is-selected" : ""}`);
+        const image = el(generated, "img") as HTMLImageElement;
+        image.src = this.app.vault.adapter.getResourcePath(entry.generatedPath);
+        image.alt = `Generated diagram${page ? ` for page ${page.number}` : ""}`;
+        el(generated, "figcaption", entry.selected === "generated" ? "Generated · selected" : "Generated");
+        btn(generated, "Use generated", () => {
+          if (entry.selected !== "generated" && controller.selectDiagramVersion) safe(controller.selectDiagramVersion(source, entry.pageId, entry.id, "generated"));
+        }, "st-button st-text-button");
+      }
+      if (entry.selected === "generated") {
+        const sourceChoice = btn(card, "Use original", () => { if (controller.selectDiagramVersion) safe(controller.selectDiagramVersion(source, entry.pageId, entry.id, "original")); }, "st-button st-text-button");
+        sourceChoice.setAttribute("aria-label", `Use original diagram for ${page ? `page ${page.number}` : "this diagram"}`);
+      }
+      const actions = el(card, "div", undefined, "st-diagram-evidence-actions");
+      if (page) btn(actions, "Adjust crop", () => { void this.openDiagramCrop(source, entry.pageId, entry.id, page.number, entry.bounds); }, "st-button st-text-button");
+      if (controller.retryDiagram && (!entry.generatedPath || entry.issue)) {
+        btn(actions, entry.issue ? "Retry generation" : "Generate diagram", () => safe(controller.retryDiagram!(source, entry.pageId, entry.id)), "st-button st-text-button");
+      }
+      if (entry.issue) {
+        el(card, "p", entry.issue, "st-caption st-diagram-evidence-issue");
+      }
+    }
+  }
+  private async openDiagramCrop(source: string, pageId: string, id: string, pageNumber: number, bounds: [number, number, number, number]) {
+    const controller = this.c;
+    if (!controller.preview || !controller.adjustDiagramCrop) return;
+    try {
+      const image = await controller.preview(source, pageNumber);
+      if (this.screen !== "detail" || this.selectedSource !== source) return;
+      new DiagramCropModal(this.app, image, bounds, (next) => controller.adjustDiagramCrop!(source, pageId, id, next)).open();
+    } catch (error) { new Notice(`Could not load the page preview: ${err(error)}`); }
   }
   private renderReconciliationSummary(parent: HTMLElement, source: string) {
     const root = el(parent, "section", undefined, "st-reconciliation-summary");
@@ -5815,7 +6099,7 @@ class MirrorsModal extends Modal {
         model: this.cleanupModel,
         extraInstructions: this.cleanupExtraInstructions,
         removePageComments: this.cleanupSaveCopy && this.cleanupRemovePageComments,
-        prompt: this.cleanupPrompt,
+        promptFile: this.cleanupPrompt,
       });
       const parts = [`${estimate.pages} page${estimate.pages === 1 ? "" : "s"}`, `${estimate.requests} request${estimate.requests === 1 ? "" : "s"}`];
       if (this.c.provider === "subscription") {
@@ -5851,10 +6135,10 @@ class MirrorsModal extends Modal {
       );
       extraInstructions.addClass("st-cleanup-instructions");
       const cleanupPrompt = el(root, "div", undefined, "st-cleanup-prompt");
-      renderPromptRevisionSelect({
+      renderPromptFileSelect({
         container: cleanupPrompt,
         scope: "cleanup",
-        controls: this.c.promptLibrary,
+        port: this.c.promptFiles,
         value: this.cleanupPrompt,
         onChange: (prompt) => {
           this.cleanupPrompt = prompt;
@@ -6192,7 +6476,7 @@ class MirrorsModal extends Modal {
         model: this.cleanupModel,
         saveCopy: this.cleanupSaveCopy,
         extraInstructions: this.cleanupExtraInstructions,
-        prompt: this.cleanupPrompt,
+        promptFile: this.cleanupPrompt,
         removePageComments: this.cleanupSaveCopy && this.cleanupRemovePageComments,
         ...(this.cleanupSaveCopy ? { copyPath: this.cleanupCopyPath.trim() } : {}),
       });
@@ -6697,9 +6981,9 @@ class MirrorsModal extends Modal {
     change: (v: string) => void,
     help?: string,
   ) {
-    const f = el(parent, "div", undefined, "st-field");
+    const f = el(parent, "div", undefined, "st-field st-setting-row-wide");
     const title = el(f, "label", label);
-    const i = el(f, "textarea") as HTMLTextAreaElement;
+    const i = el(f, "textarea", undefined, "st-setting-editor") as HTMLTextAreaElement;
     i.id = "st-textarea-" + Math.random().toString(36).slice(2);
     title.htmlFor = i.id;
     i.value = value;
@@ -6805,4 +7089,91 @@ class ImageModal extends Modal {
   onClose() {
     this.contentEl.empty();
   }
+}
+
+class DiagramCropModal extends Modal {
+  private bounds: [number, number, number, number];
+  private resizeObserver?: ResizeObserver;
+  constructor(app: App, private readonly src: string, bounds: [number, number, number, number], private readonly applyBounds: (bounds: [number, number, number, number]) => Promise<void>) {
+    super(app);
+    const width = Math.max(0.001, Math.min(1, bounds[2]));
+    const height = Math.max(0.001, Math.min(1, bounds[3]));
+    this.bounds = [Math.max(0, Math.min(1 - width, bounds[0])), Math.max(0, Math.min(1 - height, bounds[1])), width, height];
+    this.modalEl.addClass("st-diagram-crop-modal");
+  }
+  onOpen() {
+    const title = el(this.contentEl, "h2", "Adjust diagram crop");
+    title.id = `st-diagram-crop-${crypto.randomUUID()}`;
+    this.modalEl.setAttribute("aria-labelledby", title.id);
+    el(this.contentEl, "p", "Set the crop as percentages of the page. The outline previews the selected area.", "st-caption");
+    const preview = el(this.contentEl, "div", undefined, "st-diagram-crop-preview");
+    const stage = el(preview, "div", undefined, "st-diagram-crop-stage");
+    const image = el(stage, "img") as HTMLImageElement;
+    image.src = this.src; image.alt = "Notebook page crop preview";
+    const outline = el(stage, "div", undefined, "st-diagram-crop-outline");
+    const inputs: HTMLInputElement[] = [];
+    const boundsPercent = () => this.bounds.map((value) => value * 100);
+    const update = () => {
+      outline.style.left = `${this.bounds[0] * 100}%`;
+      outline.style.top = `${this.bounds[1] * 100}%`;
+      outline.style.width = `${this.bounds[2] * 100}%`;
+      outline.style.height = `${this.bounds[3] * 100}%`;
+      const [left, top, width, height] = boundsPercent();
+      const maxes = [100 - width, 100 - height, 100 - left, 100 - top];
+      inputs.forEach((input, index) => {
+        const minimum = index < 2 ? 0 : 0.1;
+        input.min = String(minimum);
+        input.max = String(Math.max(minimum, maxes[index]));
+        if (this.contentEl.ownerDocument.activeElement !== input)
+          input.value = String(Number(boundsPercent()[index].toFixed(1)));
+      });
+    };
+    const resizeStage = () => {
+      if (!image.naturalWidth || !image.naturalHeight) return;
+      const availableWidth = Math.max(1, preview.clientWidth);
+      const availableHeight = Math.max(1, preview.clientHeight);
+      const scale = Math.min(availableWidth / image.naturalWidth, availableHeight / image.naturalHeight);
+      stage.style.width = `${Math.max(1, image.naturalWidth * scale)}px`;
+      stage.style.height = `${Math.max(1, image.naturalHeight * scale)}px`;
+      update();
+    };
+    image.addEventListener("load", resizeStage);
+    this.resizeObserver = new ResizeObserver(resizeStage);
+    this.resizeObserver.observe(preview);
+    const fields = el(this.contentEl, "div", undefined, "st-diagram-crop-fields");
+    const labels = ["Left", "Top", "Width", "Height"];
+    this.bounds.forEach((value, index) => {
+      const label = el(fields, "label", `${labels[index]} (%)`);
+      const input = el(label, "input") as HTMLInputElement;
+      input.type = "number"; input.step = "0.1";
+      input.value = String(Number((value * 100).toFixed(1))); input.setAttribute("aria-label", `${labels[index]} percent`);
+      inputs.push(input);
+      input.addEventListener("input", () => {
+        if (!input.value.trim()) return;
+        const parsed = Number(input.value);
+        if (!Number.isFinite(parsed)) return;
+        const minimum = index < 2 ? 0 : 0.1;
+        const nextPercent = Math.max(minimum, Math.min(Number(input.max), parsed));
+        input.value = String(Number(nextPercent.toFixed(1)));
+        const next = nextPercent / 100;
+        this.bounds[index] = next;
+        update();
+      });
+      input.addEventListener("blur", () => {
+        if (!input.value.trim()) input.value = String(Number(boundsPercent()[index].toFixed(1)));
+      });
+    });
+    update();
+    if (image.complete) resizeStage();
+    const actions = el(this.contentEl, "div", undefined, "st-actions");
+    btn(actions, "Cancel", () => this.close(), "st-button st-text-button");
+    const apply = btn(actions, "Apply crop", () => {
+      apply.disabled = true;
+      void this.applyBounds(this.bounds).then(() => this.close()).catch((error) => {
+        new Notice(`Could not save crop: ${err(error)}`);
+        apply.disabled = false;
+      });
+    }, "st-button st-primary");
+  }
+  onClose() { this.resizeObserver?.disconnect(); this.resizeObserver = undefined; this.contentEl.empty(); }
 }

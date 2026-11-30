@@ -1,5 +1,9 @@
 # Supernote Transcripts
 
+## 0.18.0 — document sources, Markdown prompts and diagrams
+
+Desktop sources now include PDFs and images. Recognition, cleanup and diagram prompts can live as ordinary vault Markdown notes, with defaults and source/run overrides. Optional diagram crops and image refinement preserve original evidence, and daily digests use local per-day publication checkpoints. Source adapters and prompt resolution remain separate from the Obsidian UI. See the [0.18.0 release notes](release-notes/0.18.0.md), [user guide](docs/user-guide.md), and [contribution guidelines](CONTRIBUTING.md).
+
 ## 0.17.1 — clearer plugin and source settings
 
 Settings group related controls, give quality and check depth labeled choices, and keep Save visible while the form scrolls. Source settings put scope and transcript output up front. See the [0.17.1 release notes](release-notes/0.17.1.md).
@@ -56,7 +60,7 @@ Source controls, provisional device OCR, readable page provenance, text-only who
 
 ## Previous installed release: 0.10.2 — sign-in verified
 
-0.10.2 is installed and guarded-verified on desktop Vedas and the Nomad. Desktop-assisted pairing completed over the private Wi-Fi network: the user approved sign-in in the desktop browser, Nomad connected with its own saved credentials, the pending callback cleared, and both relay ports closed. A single `chatgpt.models` catalog GET returned seven models; no model identifiers or names were logged. No recognition or inference request occurred. The Nomad connection screen showed the ChatGPT subscription provider and Connected status; Cancel closed settings without saving, mirrors remained closed, and there were zero forms. The device was connected for installation and inspection over USB; authentication traveled over native Wi-Fi. A full unplugged-use check has not been done. The 346-test suite, typecheck, production build and synthetic pairing UI checks pass. Evidence and remaining scope are in [VALIDATION.md](VALIDATION.md), [SUBSCRIPTION-NOMAD.md](SUBSCRIPTION-NOMAD.md), and [test-artifacts/interface-0.10.2-live-pairing-evidence.json](test-artifacts/interface-0.10.2-live-pairing-evidence.json).
+0.10.2 is installed and guarded-verified on desktop Vedas and the Nomad. Desktop-assisted pairing completed over the private Wi-Fi network: the user approved sign-in in the desktop browser, Nomad connected with its own saved credentials, the pending callback cleared, and both relay ports closed. A single `chatgpt.models` catalog GET returned seven models; no model identifiers or names were logged. No recognition or inference request occurred. The Nomad connection screen showed the ChatGPT subscription provider and Connected status; Cancel closed settings without saving, mirrors remained closed, and there were zero forms. The device was connected for installation and inspection over USB; authentication traveled over native Wi-Fi. A full unplugged-use check has not been done. The 346-test suite, typecheck, production build and synthetic pairing UI checks pass. Evidence and remaining scope are in [VALIDATION.md](VALIDATION.md), [SUBSCRIPTION-NOMAD.md](SUBSCRIPTION-NOMAD.md), and the local pairing evidence record (not distributed).
 
 ### Previous release: 0.10.1
 
@@ -78,7 +82,7 @@ At the 0.8.0 release, desktop Vedas and Nomad were connected, idle and paused. T
 
 ### Previous robustness release: 0.7.1
 
-Historical 0.7.1 record: typecheck, production build, and **277 tests** passed. The saved test output is [tests-0.7.1-final.txt](test-artifacts/tests-0.7.1-final.txt). At that time the release was active on Nomad and Vedas; both were connected, idle and paused, with no saved-state block. Deployments made zero recognition requests. Nomad retained one legacy request hold for explicit user review, with no page-level holds. Vedas received the Satsang prompt on its `rule-satsang` clone while retaining GPT-6 Luna and the Sanskrit glossary; the final desktop UI read-back was still in progress. See [VALIDATION.md](VALIDATION.md) and [ROBUSTNESS.md](ROBUSTNESS.md) for details and limits. Version 0.7 added independent page failures with explicit Retry/Skip, exact empty-page protocol handling, and clarified request accounting. No historical pages were forced to run again.
+Historical 0.7.1 record: typecheck, production build, and **277 tests** passed. The saved test output is the local `tests-0.7.1-final.txt` record (not distributed). At that time the release was active on Nomad and Vedas; both were connected, idle and paused, with no saved-state block. Deployments made zero recognition requests. Nomad retained one legacy request hold for explicit user review, with no page-level holds. Vedas received the Satsang prompt on its `rule-satsang` clone while retaining GPT-6 Luna and the Sanskrit glossary; the final desktop UI read-back was still in progress. See [VALIDATION.md](VALIDATION.md) and [ROBUSTNESS.md](ROBUSTNESS.md) for details and limits. Version 0.7 added independent page failures with explicit Retry/Skip, exact empty-page protocol handling, and clarified request accounting. No historical pages were forced to run again.
 
 Open **Supernote Transcripts: Open mirrors** from the command palette. The overview shows selected sources, page progress, and worker actions. Add source opens the source picker; the sliders icon opens that source's instructions and glossary settings. Desktop uses a responsive, theme-aware Obsidian layout; the Nomad keeps its e-ink presentation. See [INTERFACE.md](INTERFACE.md).
 

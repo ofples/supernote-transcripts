@@ -5,6 +5,15 @@ await build({ entryPoints: ["src/mirror-sync.ts"], outfile: "test-artifacts/mirr
 const { reconcileMirror, portableMirrorEqual } = await import("../test-artifacts/mirror-sync-test.mjs");
 const make = () => ({ profile: { id: "local", name: "Local", model: "model", endpoint: "https://example.test/v1", prompt: "Transcribe", glossaries: [] }, output: "Transcripts", recursive: true, exclude: [] });
 
+test("a shared folder opts in to desktop documents without changing its recognition profile", () => {
+  const base=make(), local=make(), remote={...make(),includeDocuments:true};
+  const result=reconcileMirror(local,base,remote);
+  assert.deepEqual(result.conflicts,[]);
+  assert.equal(result.value.includeDocuments,true);
+  assert.equal(result.baseline.includeDocuments,true);
+  assert.equal(reconcileMirror(remote,remote,make()).value.includeDocuments,undefined);
+});
+
 test("Digest category overrides merge, conflict, and return to inheritance without changing recognition", () => {
   const base = make(), local = make(), remote = make();
   remote.digestCategoryName = "Study";
