@@ -4961,3 +4961,129 @@ test("Update resumes diagrams waiting for an image limit without re-recognizing 
   assert.equal(run.imageCalls,1);assert.equal(f.calls.length,recognitionCalls);
   assert.ok(f.plugin.diagramEntries(source)[0].generatedPath);assert.equal(f.plugin.diagramEntries(source)[0].issue,undefined);
 });
+
+test("source identity integration: moved source reuses exact results and recognizes unchanged output without replacement", async () => {
+  const f=fixture(2);sharing(f,"before-move");await f.plugin.update();
+  const original=f.files.get("Mirror/a.md"),paid=f.calls.length;
+  const moved="/storage/emulated/0/Note/Moved/a.note";
+  f.rename(moved);f.plugin.store.notebooks={};f.plugin.store.history=[];
+  f.plugin.config.rules[0].source="/storage/emulated/0/Note/Moved";
+  f.plugin.config.rules[0].sharedId="after-move";
+  let outputWrites=0;
+  const process=f.app.vault.adapter.process;
+  f.app.vault.adapter.process=async(path,fn)=>{if(path==="Mirror/a.md")outputWrites++;return process(path,fn);};
+  await f.plugin.update();
+  assert.equal(f.calls.length,paid);assert.equal(f.files.get("Mirror/a.md"),original);
+  assert.equal(f.plugin.store.notebooks[moved].status,"current");
+  assert.equal(f.plugin.store.notebooks[moved].error,undefined);
+  assert.equal(outputWrites,0);assert.deepEqual(f.plugin.store.history,[]);
+});
+
+test("source identity integration: partial ownership and manual text remain conflicts without replacement",async()=>{
+  for(const transform of [
+    text=>text.replace("native%3A2","native%3Aforeign"),
+    text=>text+"\nPersonal annotation\n",
+    ()=>"An ordinary personal note",
+  ]){
+    const f=fixture(2);sharing(f,"before-move");await f.plugin.update();
+    const original=transform(f.files.get("Mirror/a.md")),paid=f.calls.length;
+    f.files.set("Mirror/a.md",original);f.plugin.store.notebooks={};f.plugin.store.history=[];
+    f.plugin.config.rules[0].sharedId="after-move";
+    await f.plugin.update();
+    assert.equal(f.files.get("Mirror/a.md"),original);assert.equal(f.calls.length,paid);
+    assert.match(f.plugin.store.notebooks[source].error,/ownership record|personal note/);
+    assert.deepEqual(f.plugin.store.history,[]);
+  }
+});
+
+test("source identity integration: recipe and content mismatches do not reuse old recognition",async()=>{
+  for(const mismatch of ["recipe","content"]){
+    const f=fixture(1);sharing(f,"before-move");await f.plugin.update();const paid=f.calls.length;
+    f.files.delete("Mirror/a.md");f.plugin.store.notebooks={};f.plugin.config.rules[0].sharedId="after-move";
+    const moved="/storage/emulated/0/Note/Moved/a.note";
+    f.rename(moved);f.plugin.config.rules[0].source="/storage/emulated/0/Note/Moved";
+    if(mismatch==="recipe")f.plugin.config.profiles[0].prompt="a genuinely different recognition instruction";
+    else f.change([{id:"native:1",number:1,fingerprint:"changed-content"}]);
+    await f.plugin.update();assert.equal(f.calls.length,paid+1);
+    assert.equal(f.plugin.store.notebooks[moved].status,"current");
+  }
+});
+
+test("source identity integration: a late synced foreign result is checked again before a paid request",async()=>{
+  const f=fixture(1);sharing(f,"before-move");await f.plugin.update();
+  const cached=structuredClone(f.plugin.store.notebooks[source].pages["native:1"]),paid=f.calls.length;
+  // Begin with no matching received record; deliver it while rendering.
+  for(const path of [...f.files.keys()])if(path.includes("/results/")&&path.endsWith(".md"))f.files.delete(path);
+  f.files.delete("Mirror/a.md");f.plugin.store.notebooks={};f.plugin.config.rules[0].sharedId="after-move";
+  const moved="/storage/emulated/0/Note/Moved/a.note";
+  f.rename(moved);f.plugin.config.rules[0].source="/storage/emulated/0/Note/Moved";
+  const open=f.reader.open;
+  f.reader.open=async(...args)=>{const opened=await open(...args),render=opened.render;opened.render=async(...page)=>{
+    await f.plugin.sharedCache.saveResult({notebookId:await notebookIdentity("late-device","a.note"),pageId:"native:1",fingerprint:cached.fingerprint,recipe:cached.recipe},cached.text,cached.recognition);
+    return render(...page);
+  };return opened;};
+  await f.plugin.update();assert.equal(f.calls.length,paid);
+  assert.equal(f.plugin.store.notebooks[moved].status,"current");
+  const query={notebookId:await notebookIdentity("after-move","a.note"),pageId:"native:1",fingerprint:cached.fingerprint,recipe:cached.recipe};
+  assert.equal((await f.plugin.sharedCache.findResult(query)).chosen?.text,cached.text,"a peer must recover the result using only the new identity");
+});
+
+test("source identity integration: matching text cannot acquire another notebook's output",async()=>{
+  const f=fixture(1);await f.plugin.update();
+  const state=f.plugin.store.notebooks[source];
+  f.plugin.store.notebooks["/another.note"]={...structuredClone(state),source:"/another.note"};
+  await assert.rejects(f.plugin.checkOutput(state),/ownership record belongs to another/);
+});
+
+test("source identity integration: concurrent edit during history save remains in the active transcript",async()=>{
+  const f=fixture(1);sharing(f,"saving-device");await f.plugin.update();
+  const state=f.plugin.store.notebooks[source],before=structuredClone(state),original=f.files.get(state.output);
+  state.pages["native:1"].text="Replacement result";
+  const write=f.app.vault.adapter.write;let injected=false;
+  f.app.vault.adapter.write=async(path,text)=>{await write(path,text);if(path.endsWith("Previous version.md")){
+    injected=true;f.files.set(state.output,original+"\nUSER-EDIT-DURING-BACKUP\n");
+  }};
+  await assert.rejects(f.plugin.publish(state,before),/manually edited while saving/);
+  assert.equal(injected,true);assert.match(f.files.get(state.output),/USER-EDIT-DURING-BACKUP/);
+});
+
+test("source identity integration: source change after history save leaves the original transcript in place",async()=>{
+  const f=fixture(1);sharing(f,"saving-device");await f.plugin.update();
+  const state=f.plugin.store.notebooks[source],before=structuredClone(state),original=f.files.get(state.output);
+  state.pages["native:1"].text="Replacement result";
+  const write=f.app.vault.adapter.write;let injected=false;
+  f.app.vault.adapter.write=async(path,text)=>{await write(path,text);if(path.endsWith("Previous version.md")){
+    injected=true;f.change([{id:"native:1",number:1,fingerprint:"changed-while-saving"}]);
+  }};
+  await assert.rejects(f.plugin.publish(state,before),/Notebook changed before saving/);
+  assert.equal(injected,true);assert.equal(f.files.get(state.output),original);
+});
+
+test("source identity integration: occupied relocation destination is preserved",async()=>{
+  const f=fixture(1);sharing(f,"moving-device");await f.plugin.update();
+  const original=f.files.get("Mirror/a.md");f.files.set("Moved","folder");f.files.set("Moved/a.md",original+"\nKeep my edit\n");
+  f.plugin.config.rules[0].output="Moved";await f.plugin.update();
+  assert.equal(f.files.get("Mirror/a.md"),original);assert.equal(f.files.get("Moved/a.md"),original+"\nKeep my edit\n");
+  assert.match(f.plugin.store.notebooks[source].error,/destination already exists/);
+});
+
+test("source identity integration: repointing a locally owned source preserves its output for review",async()=>{
+  const f=fixture(1);sharing(f,"repointing-device");await f.plugin.update();
+  const original=f.files.get("Mirror/a.md"),paid=f.calls.length,prior=structuredClone(f.plugin.store.notebooks[source]);
+  const moved="/storage/emulated/0/Note/Moved/a.note";f.rename(moved);
+  f.plugin.config.rules[0].source="/storage/emulated/0/Note/Moved";f.plugin.config.rules[0].sharedId="after-move";
+  await f.plugin.update();assert.equal(f.files.get("Mirror/a.md"),original);assert.equal(f.calls.length,paid);
+  assert.deepEqual(f.plugin.store.notebooks[source].pages,prior.pages);
+  assert.match(f.plugin.store.notebooks[moved].error,/ownership record belongs to another/);
+});
+
+test("source identity integration: a permission failure never archives a previously tracked transcript",async()=>{
+  const f=fixture(1);await f.plugin.update();
+  const original=f.files.get("Mirror/a.md"),paid=f.calls.length;
+  f.reader.list=async()=>{throw Object.assign(Error("Permission denied while scanning linked source"),{code:"EACCES"});};
+  await assert.rejects(f.plugin.update(),/Source access was denied/);
+  assert.equal(f.files.get("Mirror/a.md"),original);assert.equal(f.calls.length,paid);
+  assert.equal(f.plugin.store.notebooks[source].output,"Mirror/a.md");
+  assert.notEqual(f.plugin.store.notebooks[source].status,"missing");
+  assert.ok(![...f.files.keys()].some(path=>path.startsWith("_supernote/Archive/")));
+});

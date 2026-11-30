@@ -3150,7 +3150,9 @@ export default class SupernoteTranscripts extends Plugin implements Controller {
         }
         for(const page of descriptor.pages){
           if(state.pages[page.id]?.fingerprint===page.fingerprint)continue;
-          const result=(await shared.findResult({notebookId:sharedId,pageId:page.id,fingerprint:page.fingerprint,recipe:resolved.recipe})).chosen;
+          // A path/rule change must not purchase the same page again. Reuse
+          // only a verified exact page, fingerprint and recognition recipe.
+          const result=(await shared.findResult({notebookId:sharedId,pageId:page.id,fingerprint:page.fingerprint,recipe:resolved.recipe},{otherNotebooks:true})).chosen;
           if(result){state.pages[page.id]={fingerprint:page.fingerprint,text:result.text,recipe:resolved.recipe,number:page.number,...(result.recognition?{recognition:result.recognition}:{}),...(isEmptyPage(result.text)?{blank:true}:{})};delete state.pageIssues?.[page.id];}
         }
         state.profileOutdated=profileNeedsRefresh(state,resolved.recipe);
@@ -3259,12 +3261,20 @@ export default class SupernoteTranscripts extends Plugin implements Controller {
         if(!mayStart())return;
         let targets=planned.slice();
         const refreshTargets=async()=>{
+          if(shared)await shared.refreshResultIndex();
           const remaining=[];
           for(const page of targets){
             if(checkOptions||!state.forcePending?.includes(page.id)){
               const local=state.pages[page.id];
-              const received=local?.fingerprint===page.fingerprint?local:shared?(await shared.findResult(query(page))).chosen:undefined;
-              if(received){await commit(async()=>{state.pages[page.id]={fingerprint:page.fingerprint,text:received.text,recipe:resolved.recipe,number:page.number,...(received.recognition?{recognition:received.recognition}:{}),...(isEmptyPage(received.text)?{blank:true}:{})};delete state.pageIssues?.[page.id];this.reconcileCachedEdits(state);await this.persist();});continue;}
+              const received=local?.fingerprint===page.fingerprint?local:shared?(await shared.findResult(query(page),{otherNotebooks:true})).chosen:undefined;
+              if(received){await commit(async()=>{
+                // A peer's receipt for this identity must be able to retrieve
+                // this borrowed result without knowing its former source path.
+                if(shared&&"notebookId" in received&&received.notebookId!==sharedId)
+                  await shared.saveResult(query(page),received.text,received.recognition);
+                state.pages[page.id]={fingerprint:page.fingerprint,text:received.text,recipe:resolved.recipe,number:page.number,...(received.recognition?{recognition:received.recognition}:{}),...(isEmptyPage(received.text)?{blank:true}:{})};
+                delete state.pageIssues?.[page.id];this.reconcileCachedEdits(state);await this.persist();
+              });continue;}
             }
             remaining.push(page);
           }
@@ -3873,7 +3883,7 @@ export default class SupernoteTranscripts extends Plugin implements Controller {
   private assertOutputOwner(source: string, output: string, oneTime: boolean) {
     const target = output.toLocaleLowerCase();
     if (Object.values(this.store.notebooks).some(other =>
-      other.source !== source && (oneTime || other.oneTime) && other.output.toLocaleLowerCase() === target))
+      other.source !== source && [other.output,other.outputOverride].some(path=>path?.toLocaleLowerCase()===target)))
       throw Error("Transcript ownership record belongs to another notebook. Choose another output folder.");
   }
   private async checkOutput(state: NotebookState,before?:NotebookState,sharedId?:string,allowEditCapture=false) {
@@ -3932,6 +3942,9 @@ export default class SupernoteTranscripts extends Plugin implements Controller {
         await this.persist();
       }
       if (state.publishedHash !== actual) {
+        // A fresh identity may reuse an identical regenerated transcript. Page
+        // marker overlap alone never establishes ownership or permits replacing
+        // existing text; ambiguous/edited outputs stay behind the recovery gate.
         if (text === buildMarkdown(state,this.pageHeadingsFor(state)) || text===buildMarkdown(state,!this.pageHeadingsFor(state))) {
           state.publishedHash = actual;
           state.publishedText=text.length<=16*1024*1024?text:undefined;
