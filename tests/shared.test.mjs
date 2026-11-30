@@ -19,7 +19,10 @@ function memoryIO(files = new Map(), folders = new Set()) {
     write: async (path, text) => { files.set(path, text); },
     create: async (path, text) => { if (files.has(path)) throw Error("exists"); files.set(path, text); },
     mkdir: async (path) => { if (folders.has(path)) throw Error("exists"); folders.add(path); },
-    list: async (path) => ({ files: [...files.keys()].filter((p) => p.startsWith(path + "/") && !p.slice(path.length + 1).includes("/")), folders: [] }),
+    list: async (path) => {
+      const child = (p) => p.startsWith(path + "/") && !p.slice(path.length + 1).includes("/");
+      return { files: [...files.keys()].filter(child), folders: [...folders].filter(child) };
+    },
   };
 }
 function fixture(io = memoryIO(), extra = {}) {
@@ -223,4 +226,89 @@ test("devices can use different lease durations without treating each other's cl
   assert.equal(await b.acquire(notebookId), null);
   f.setTime(3_050);
   assert(await b.acquire(notebookId));
+});
+test("a moved notebook can opt in to reuse identical page results from its earlier identity", async () => {
+  const f = fixture(), device = f.make("nomad"), desktop = f.make("desktop");
+  const io = f.io;
+  const earlier = await notebookIdentity("device-rule", "Reflection/a.note");
+  const moved = { ...query, notebookId: await notebookIdentity("desktop-rule", "a.note") };
+  await device.saveResult({ ...query, notebookId: earlier }, "Paid once");
+  // Default lookups stay scoped to the notebook's own identity.
+  assert.equal((await desktop.findResult(moved)).chosen, undefined);
+  const reused = await desktop.findResult(moved, { otherNotebooks: true });
+  assert.equal(reused.chosen.text, "Paid once");
+  assert.equal(reused.chosen.notebookId, earlier);
+  for (const change of [{ pageId: "native:2" }, { fingerprint: "edited" }, { recipe: await sharedHash("changed recipe") }])
+    assert.equal((await desktop.findResult({ ...moved, ...change }, { otherNotebooks: true })).chosen, undefined);
+  const wrongRecipe = { ...query, notebookId: earlier, recipe: await sharedHash("changed recipe") };
+  const wrongResult = await device.saveResult(wrongRecipe, "Different recipe");
+  const foreignRecord = reused.chosen;
+  const misplaced = foreignRecord.path.replace(foreignRecord.recordId, wrongResult.recordId);
+  io.files.set(misplaced, io.files.get(wrongResult.path));
+  // A tampered record in another identity is never reused, and its damage is
+  // not reported as this notebook's.
+  const { path } = foreignRecord;
+  io.files.set(path, io.files.get(path).replace("Paid once", "Forged text"));
+  const tampered = await desktop.findResult(moved, { otherNotebooks: true });
+  assert.equal(tampered.chosen, undefined);
+  assert.equal(tampered.invalidRecords, 0);
+  // A result under the notebook's own identity wins without scanning others.
+  await desktop.saveResult(moved, "Own result");
+  assert.equal((await desktop.findResult(moved, { otherNotebooks: true })).chosen.text, "Own result");
+});
+test("a fresh foreign index sees results synced since an earlier miss and preserves their provenance", async () => {
+  const local = fixture(), remote = fixture(), desktop = local.make("desktop"), device = remote.make("nomad");
+  const earlier = await notebookIdentity("device-rule", "Reflection/a.note");
+  await desktop.saveResult({ ...query, pageId: "native:2" }, "Unrelated page");
+  assert.equal((await desktop.findResult(query, { otherNotebooks: true })).chosen, undefined);
+
+  const recognition = {
+    provider: "api", model: "model", quality: "careful", recognizedAt: "2026-11-30T00:00:00Z",
+    promptHash: recipe, glossaryHash: recipe,
+    promptFile: { path: "_supernote/Prompts/Recognition.md", hash: recipe },
+    diagrams: [{
+      id: "diagram-one", pageId: query.pageId, fingerprint: query.fingerprint,
+      bounds: [0, 0, 1, 1], originalPath: "_supernote/Attachments/original.png",
+      originalHash: recipe, selected: "original",
+    }],
+    diagramExtractionVersion: 1,
+  };
+  const saved = await device.saveResult({ ...query, notebookId: earlier }, "Synced result", recognition);
+  for (const path of remote.io.folders) local.io.folders.add(path);
+  for (const [path, body] of remote.io.files) local.io.files.set(path, body);
+
+  await desktop.refreshResultIndex();
+  const hit = await desktop.findResult(query, { otherNotebooks: true });
+  assert.deepEqual(hit.chosen, saved);
+  assert.deepEqual(hit.chosen.recognition, recognition);
+});
+test("concurrent refreshes share a scan and saving invalidates an unfinished scan", async () => {
+  const f = fixture(), cache = f.make("desktop");
+  const earlier = await notebookIdentity("device-rule", "Reflection/a.note");
+  await cache.saveResult({ ...query, pageId: "native:2" }, "Unrelated page");
+  let scans = 0;
+  let resume, notifyScanning;
+  const release = new Promise(resolve => { resume = resolve; });
+  const scanning = new Promise(resolve => { notifyScanning = resolve; });
+  const list = f.io.list;
+  f.io.list = async (path) => {
+    const snapshot = await list(path);
+    if (path === SHARED_ROOT && ++scans === 1) {
+      notifyScanning();
+      await release;
+    }
+    return snapshot;
+  };
+  const first = cache.refreshResultIndex();
+  const second = cache.refreshResultIndex();
+  await scanning;
+  assert.equal(scans, 1);
+
+  const saved = await cache.saveResult({ ...query, notebookId: earlier }, "Saved during refresh");
+  await cache.refreshResultIndex();
+  resume();
+  await Promise.all([first, second]);
+  const hit = await cache.findResult(query, { otherNotebooks: true });
+  assert.equal(scans, 2);
+  assert.deepEqual(hit.chosen, saved);
 });

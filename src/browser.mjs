@@ -96,3 +96,18 @@ export function browserEntryType(entry, fallbackType) {
   if (name.toLowerCase().endsWith(".note")) return "file";
   return undefined;
 }
+
+/** Resolve desktop symbolic links so linked folders and supported files can be browsed. */
+export async function resolveBrowserEntry(entry, path, stat) {
+  if (typeof entry?.isSymbolicLink !== "function" || !entry.isSymbolicLink()) return entry;
+  try {
+    const target = await stat(path);
+    return {
+      name: entry.name,
+      isDirectory: () => target.isDirectory(),
+      isFile: () => target.isFile(),
+    };
+  } catch {
+    return undefined;
+  }
+}

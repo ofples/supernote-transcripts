@@ -269,6 +269,14 @@ For full installation and original-file safety, see [Installation](installation.
 
 ## Desktop documents and daily digests
 
+### Linked sources and recognition reuse (unreleased)
+
+The integration of [Johannes’s PR 1](https://github.com/ofples/supernote-transcripts/pull/1) and [PR 2](https://github.com/ofples/supernote-transcripts/pull/2) adds desktop browsing and reading of linked folders and supported files, including PDFs and images. The picker shows the full clickable path and skips paused sources when choosing its starting folder. Scans visit real folders before aliases, avoid directory cycles, and report access failures without treating their notebooks as deleted.
+
+Saved recognition can be reused after a source path or rule identity changes when the native page ID, content fingerprint, and complete recognition recipe match. The immutable result records must have arrived through Sync. Delayed Sync can still allow duplicate requests on different devices.
+
+An identical regenerated managed transcript can be recognized through existing ownership checks. Partial page-marker overlap, edited text, or another local notebook's ownership does not authorize replacement. Repointing a source on the same installation can leave an excluded ownership record; that conflict stays visible for review. Moving output into an occupied destination also stays blocked. Keep the existing transcript and choose an unused destination or the applicable recovery action.
+
 On desktop, **Add source** and **Transcribe file or folder** accept Supernote notebooks, PDFs, PNGs, JPEGs, and still WebP images. These PDF and image sources are desktop-only. Choose **Add source** to keep a source in the Update workflow. Choose **Transcribe file or folder** for a single run. The original stays read-only.
 
 Existing folder sources stay limited to Supernote notebooks after upgrading. To include desktop documents in one of those folders, open its source settings and turn on **Include PDFs and images**. New desktop folder sources enable this choice initially. Generated transcript attachments and support files are excluded from document scanning to prevent the plugin from processing its own output.

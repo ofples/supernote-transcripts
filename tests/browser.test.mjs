@@ -8,6 +8,7 @@ import {
   joinBrowserPath,
   normalizeBrowserPath,
   parentBrowserPath,
+  resolveBrowserEntry,
 } from "../src/browser.mjs";
 
 test("desktop browser preserves drive roots and joins children without duplicate slashes", () => {
@@ -59,4 +60,29 @@ test("desktop browser uses Dirent methods and only lists folders or regular .not
   assert.equal(browserEntryType(entry("archive.zip", false, true)), undefined);
   assert.equal(browserEntryType(entry("link.note", false, false)), undefined);
   assert.equal(browserEntryType(entry(".hidden.note", false, true)), undefined);
+});
+
+test("desktop browser resolves linked folders and supported files and hides dangling links", async () => {
+  const link = (name) => ({
+    name,
+    isDirectory: () => false,
+    isFile: () => false,
+    isSymbolicLink: () => true,
+  });
+  const targets = {
+    "/Users/me/Google Drive": { isDirectory: () => true, isFile: () => false },
+    "/Users/me/linked.pdf": { isDirectory: () => false, isFile: () => true },
+  };
+  const stat = async (path) => {
+    if (!targets[path]) throw Object.assign(new Error("missing"), { code: "ENOENT" });
+    return targets[path];
+  };
+  const folder = await resolveBrowserEntry(link("Google Drive"), "/Users/me/Google Drive", stat);
+  const file = await resolveBrowserEntry(link("linked.pdf"), "/Users/me/linked.pdf", stat);
+  assert.equal(browserEntryType(folder), "directory");
+  assert.equal(browserEntryType(file), undefined); // Format routing remains in the UI's sourceFormat check.
+  assert.equal((await resolveBrowserEntry(link("gone"), "/Users/me/gone", stat)), undefined);
+  const plain = { name: "Notes", isDirectory: () => true, isFile: () => false, isSymbolicLink: () => false };
+  assert.equal(await resolveBrowserEntry(plain, "/Users/me/Notes", stat), plain);
+  assert.equal(await resolveBrowserEntry("Notes", "/Users/me/Notes", stat), "Notes");
 });

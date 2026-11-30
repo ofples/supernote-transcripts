@@ -125,6 +125,9 @@ function sameClaim(a: LeaseHandle, b: LeaseHandle): boolean {
 function compareClaims(a: Claim, b: Claim): number {
   return a.startedAt - b.startedAt || lexical(a.deviceId, b.deviceId) || lexical(a.claimId, b.claimId);
 }
+function compareResults(a: SharedResult, b: SharedResult): number {
+  return a.createdAt - b.createdAt || lexical(a.deviceId, b.deviceId) || lexical(a.recordId, b.recordId);
+}
 function lexical(a: string, b: string): number { return a < b ? -1 : a > b ? 1 : 0; }
 
 export class SharedNotebookCache {
@@ -137,6 +140,7 @@ export class SharedNotebookCache {
   private readonly clockSkewMs: number;
   // Serializes claim mutations in this instance, including an overlapping release.
   private mutation: Promise<unknown> = Promise.resolve();
+  private resultIndex?: { at?: number; entries: Promise<[string, Set<string>][]> };
   constructor(private io: SharedIO, readonly deviceId: string, options: SharedOptions = {}) {
     if (!nonempty(deviceId)) throw new Error("A device-local identity is required.");
     this.root = normalRelative(options.root ?? SHARED_ROOT);
@@ -173,9 +177,11 @@ export class SharedNotebookCache {
     return files.filter((p) => p.startsWith(`${folder}/`) &&
       !p.slice(folder.length + 1).includes("/") && p.endsWith(".md")).sort(lexical);
   }
+  private async resultKey(query: SharedQuery): Promise<string> {
+    return sharedHash(JSON.stringify([query.pageId, query.fingerprint, query.recipe]));
+  }
   private async resultFolder(query: SharedQuery): Promise<string> {
-    const key = await sharedHash(JSON.stringify([query.pageId, query.fingerprint, query.recipe]));
-    return `${this.folder(query.notebookId)}/results/${key}`;
+    return `${this.folder(query.notebookId)}/results/${await this.resultKey(query)}`;
   }
   async saveResult(query: SharedQuery, text: string, recognition?: RecognitionMetadata): Promise<SharedResult> {
     if (!queryOK(query) || typeof text !== "string" || !text.trim()) throw new Error("Invalid successful shared result.");
@@ -194,20 +200,80 @@ export class SharedNotebookCache {
       // Identical retries are safe; never replace a differing immutable record.
       if (!await this.io.exists(path) || await this.io.read(path) !== body) throw error;
     }
+    this.resultIndex = undefined;
     return { ...payload, kind: "result", version: 1, recordId, path };
   }
-  async findResult(query: SharedQuery): Promise<CacheMatch> {
+  /**
+   * Finds results for this exact page content and recipe. With
+   * `otherNotebooks`, a miss for this notebook also checks results stored
+   * under other notebook identities: page IDs are native to the notebook file
+   * and the fingerprint covers the page content, so an identical page whose
+   * source path or rule changed can reuse its paid result. Each returned
+   * record keeps its original `notebookId`.
+   */
+  async findResult(query: SharedQuery, options: { otherNotebooks?: boolean } = {}): Promise<CacheMatch> {
     if (!queryOK(query)) throw new Error("Invalid shared cache query.");
+    const own = await this.findIn(await this.resultFolder(query), query.notebookId, query);
+    if (own.chosen || !options.otherNotebooks) return own;
+    const key = await this.resultKey(query);
+    const matches: SharedResult[] = [];
+    for (const [notebookId, keys] of await this.otherResultIndex()) {
+      if (notebookId === query.notebookId || !keys.has(key)) continue;
+      const found = await this.findIn(`${this.folder(notebookId)}/results/${key}`, notebookId, query);
+      if (found.chosen) matches.push(found.chosen, ...found.alternatives);
+    }
+    matches.sort(compareResults);
+    // Damaged records under other identities are not this notebook's to report.
+    return { chosen: matches[0], alternatives: matches.slice(1), invalidRecords: own.invalidRecords };
+  }
+  /** Refresh once before a batch of paid-work eligibility checks. */
+  async refreshResultIndex(): Promise<void> {
+    await this.otherResultIndex(true);
+  }
+  private async otherResultIndex(refresh = false): Promise<[string, Set<string>][]> {
+    const now = this.now();
+    const current = this.resultIndex;
+    if (current && (current.at === undefined || (!refresh && now - current.at < 30_000 && now >= current.at)))
+      return current.entries;
+    const next: NonNullable<typeof this.resultIndex> = { entries: this.buildResultIndex() };
+    this.resultIndex = next;
+    try {
+      const entries = await next.entries;
+      next.at = this.now();
+      return entries;
+    } catch (error) {
+      if (this.resultIndex === next) this.resultIndex = undefined;
+      throw error;
+    }
+  }
+  private async buildResultIndex(): Promise<[string, Set<string>][]> {
+    if (!await this.io.exists(this.root)) return [];
+    const entries: [string, Set<string>][] = [];
+    for (const folder of (await this.io.list(this.root)).folders) {
+      if (!folder.startsWith(`${this.root}/`)) continue;
+      const notebookId = folder.slice(this.root.length + 1);
+      if (!HASH.test(notebookId)) continue;
+      const results = `${folder}/results`;
+      if (!await this.io.exists(results)) continue;
+      const keys = (await this.io.list(results)).folders
+        .filter(p => p.startsWith(`${results}/`))
+        .map(p => p.slice(results.length + 1))
+        .filter(key => HASH.test(key));
+      entries.push([notebookId, new Set(keys)]);
+    }
+    return entries;
+  }
+  private async findIn(resultFolder: string, notebookId: string, query: SharedQuery): Promise<CacheMatch> {
     const matches: SharedResult[] = [];
     let invalidRecords = 0;
     const seen = new Set<string>();
-    for (const path of await this.files(await this.resultFolder(query))) {
+    for (const path of await this.files(resultFolder)) {
       try {
         const r = decode(await this.io.read(path));
         if (r.kind !== "result" || r.version !== 1 || !queryOK(r) ||
             typeof r.text !== "string" || !r.text.trim() || !HASH.test(r.textHash) ||
             !nonempty(r.deviceId) || !time(r.createdAt) || !nonempty(r.nonce) || !HASH.test(r.recordId) ||
-            r.notebookId !== query.notebookId || await sharedHash(r.text) !== r.textHash ||
+            r.notebookId !== notebookId || await sharedHash(r.text) !== r.textHash ||
             await sharedHash(JSON.stringify(resultPayload(r))) !== r.recordId ||
             !path.slice(path.lastIndexOf("/") + 1).startsWith(r.recordId)) throw new Error("Invalid shared result.");
         if (r.pageId !== query.pageId || r.fingerprint !== query.fingerprint || r.recipe !== query.recipe || seen.has(r.recordId)) continue;
@@ -216,7 +282,7 @@ export class SharedNotebookCache {
       } catch { invalidRecords++; }
     }
     // Converges regardless of listing order or Sync delivery order. All choices survive.
-    matches.sort((a, b) => a.createdAt - b.createdAt || lexical(a.deviceId, b.deviceId) || lexical(a.recordId, b.recordId));
+    matches.sort(compareResults);
     return { chosen: matches[0], alternatives: matches.slice(1), invalidRecords };
   }
   private serial<T>(run: () => Promise<T>): Promise<T> {

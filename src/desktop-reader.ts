@@ -9,6 +9,8 @@ import type { NotebookCheckOptions, OpenNotebook, ReadOnlySource } from "./types
  * desktop source is constructed, so mobile plugin loading does not load fs. */
 export interface DesktopReadFS {
   lstat(path: string): Promise<Stats>;
+  stat(path: string): Promise<Stats>;
+  realpath?(path: string): Promise<string>;
   readdir(path: string): Promise<string[]>;
   open(path: string, flags: "r"): Promise<FileHandle>;
 }
@@ -29,18 +31,19 @@ export function normalizeDesktopSource(value: string): string {
   return clean === "" ? "/" : /^[A-Za-z]:$/.test(clean) ? clean + "/" : clean;
 }
 
-const revisionOf = (s: Stats) => `${s.mtimeMs}:${s.size}:${s.ctimeMs}:${s.ino}`;
+// Cloud file providers can update ctime while hydrating a file for reading.
+const revisionOf = (s: Stats) => `${s.mtimeMs}:${s.size}:${s.ino}`;
 const MAX_BLOCK = 64 * 1024 * 1024;
 
 export async function desktopDocumentRevision(fs: DesktopReadFS, input: string): Promise<string> {
-  const stat = await fs.lstat(normalizeDesktopSource(input));
+  const stat = await fs.stat(normalizeDesktopSource(input));
   if (!stat.isFile()) throw new Error("Selected source is not a regular file.");
   return revisionOf(stat);
 }
 
 export async function readDesktopDocument(fs: DesktopReadFS, input: string, maximumBytes: number) {
   const path = normalizeDesktopSource(input);
-  const selected = await fs.lstat(path);
+  const selected = await fs.stat(path);
   if (!selected.isFile()) throw new Error("Selected source is not a regular file.");
   if (selected.size === 0 || selected.size > maximumBytes)
     throw new Error(`Choose a non-empty document under ${Math.floor(maximumBytes / 1048576)} MB.`);
@@ -129,6 +132,18 @@ export class DesktopRangeFile implements ByteSource {
   }
 }
 
+const unresolvedLinkCodes = new Set(["ENOENT", "ELOOP", "ENOTDIR"]);
+
+async function statDesktopEntry(fs: DesktopReadFS, path: string): Promise<Stats | undefined> {
+  try {
+    return await fs.stat(path);
+  } catch (error) {
+    if (unresolvedLinkCodes.has((error as NodeJS.ErrnoException)?.code ?? "") &&
+        (await fs.lstat(path)).isSymbolicLink()) return undefined;
+    throw error;
+  }
+}
+
 export async function listDesktopDocuments(
   fs: DesktopReadFS,
   folder: string,
@@ -137,37 +152,56 @@ export async function listDesktopDocuments(
   matches: (path: string) => boolean,
   unsupportedFileMessage = "Choose a supported file or a folder.",
 ) {
-    const root = normalizeDesktopSource(folder);
-    const out: { path: string; size: number; mtime: number }[] = [];
-    const rootStat = await fs.lstat(root);
-    if (rootStat.isFile()) {
-      if (!matches(root))
-        throw new Error(unsupportedFileMessage);
-      return excludedRelative(root.split("/").pop()!, exclude) ? [] :
-        [{ path: root, size: rootStat.size, mtime: rootStat.mtimeMs }];
+  const root = normalizeDesktopSource(folder);
+  const out: { path: string; size: number; mtime: number }[] = [];
+  const rootStat = await fs.stat(root);
+  if (rootStat.isFile()) {
+    if (!matches(root)) throw new Error(unsupportedFileMessage);
+    return excludedRelative(root.split("/").pop()!, exclude) ? [] :
+      [{ path: root, size: rootStat.size, mtime: rootStat.mtimeMs }];
+  }
+  if (!rootStat.isDirectory())
+    throw new Error("Selected source has an unsupported filesystem type.");
+
+  const directoryIdentity = async (path: string, stat: Stats) => {
+    if (fs.realpath) return fs.realpath(path);
+    return Number.isSafeInteger(stat.ino) && stat.ino > 0 ? `${stat.dev}:${stat.ino}` : undefined;
+  };
+  const visited = new Set<string>();
+  const linkedDirectories: { path: string; relative: string; depth: number; stat: Stats }[] = [];
+  const walk = async (path: string, relative: string, depth: number, stat: Stats) => {
+    if (recursive) {
+      const key = await directoryIdentity(path, stat);
+      if (key && visited.has(key)) return;
+      if (key) visited.add(key);
     }
-    if (!rootStat.isDirectory())
-      throw new Error("Selected source has an unsupported filesystem type.");
-    const walk = async (path: string, relative: string, depth: number) => {
-      if (depth > 64) throw new Error("Source nesting exceeds the safe scan depth.");
-      for (const name of await fs.readdir(path)) {
-        if (!name || /[/\\\u0000-\u001f]/.test(name) || name === "." || name === "..")
-          throw new Error("Invalid source directory entry.");
-        if (name.startsWith(".")) continue;
-        const rel = relative ? relative + "/" + name : name;
-        if (excludedRelative(rel, exclude)) continue;
-        const next = path.replace(/\/+$/, "") + "/" + name;
-        const stat = await fs.lstat(next);
-        if (stat.isSymbolicLink()) continue;
-        if (stat.isDirectory()) {
-          if (recursive) await walk(next, rel, depth + 1);
-        } else if (stat.isFile() && matches(next)) {
-          out.push({ path: next, size: stat.size, mtime: stat.mtimeMs });
-        }
+    if (depth > 64) throw new Error("Source nesting exceeds the safe scan depth.");
+    // Sorted traversal gives external targets a stable alias across scans.
+    for (const name of (await fs.readdir(path)).sort()) {
+      if (!name || /[/\\\u0000-\u001f]/.test(name) || name === "." || name === "..")
+        throw new Error("Invalid source directory entry.");
+      if (name.startsWith(".")) continue;
+      const rel = relative ? relative + "/" + name : name;
+      if (excludedRelative(rel, exclude)) continue;
+      const next = path.replace(/\/+$/, "") + "/" + name;
+      const entry = await statDesktopEntry(fs, next);
+      if (!entry) continue;
+      if (entry.isDirectory()) {
+        if (!recursive) continue;
+        if ((await fs.lstat(next)).isSymbolicLink())
+          linkedDirectories.push({ path: next, relative: rel, depth: depth + 1, stat: entry });
+        else
+          await walk(next, rel, depth + 1, entry);
+      } else if (entry.isFile() && matches(next)) {
+        out.push({ path: next, size: entry.size, mtime: entry.mtimeMs });
       }
-    };
-    await walk(root, "", 0);
-    return out.sort((a, b) => a.path.localeCompare(b.path));
+    }
+  };
+  // Finish the direct tree before following aliases so a new junction cannot
+  // hide an existing notebook path and make its transcript look missing.
+  await walk(root, "", 0, rootStat);
+  for (const link of linkedDirectories) await walk(link.path, link.relative, link.depth, link.stat);
+  return out.sort((a, b) => a.path.localeCompare(b.path));
 }
 
 export class DesktopReadOnlySource implements ReadOnlySource {
@@ -196,7 +230,7 @@ export class DesktopReadOnlySource implements ReadOnlySource {
     path = normalizeDesktopSource(path);
     if (!path.toLowerCase().endsWith(".note"))
       throw new Error("Selected source is not a notebook.");
-    const stat = await this.fs.lstat(path);
+    const stat = await this.fs.stat(path);
     if (!stat.isFile()) throw new Error("Selected source is not a regular notebook.");
     const revision = revisionOf(stat);
     let pass = "Reading notebook";
