@@ -27,7 +27,21 @@ hook. Local transcript updating and saved-transcript digests work independently
 of the companion. A pause or app deactivation after an awaited refresh prevents
 the next transcription request from starting.
 
+## Companion candidate
+
 The companion adapter candidate is developed separately from the installed
 plugin, against Cloud Sync commit `2f5577011e849014578966d701c37b6a0375e1fc`.
-Its source patch belongs alongside this document. Applying or building it does
-not install it, publish a release, or alter an existing vault configuration.
+`digest-refresh.patch` contains the companion source, documentation and offline
+regression tests. In a clean checkout of that exact base, review it with
+`git apply --check digest-refresh.patch`, then apply it with `git apply`.
+Follow the companion's pinned pnpm build and validation instructions. Applying
+or building it does not install it, publish a release, or alter an existing
+vault configuration.
+
+The candidate uses exclusive creation for newly downloaded files. Existing
+notebooks whose upstream bytes changed require an ordinary sync first: the
+public Obsidian API has no atomic conditional replacement for binary files.
+The unattended hook preserves those files, reports incomplete coverage and
+stops the digest. It does not silently continue with old transcript inputs.
+This conservative adapter is therefore not a replacement for ordinary sync.
+Cloud Sync `1.0.5-wifi.8` as published does not contain this hook.

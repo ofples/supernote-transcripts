@@ -203,6 +203,10 @@ export default class SupernoteTranscripts extends Plugin implements Controller {
   private digestProviderActive = false;
   private digestUpdatingRules?: Set<string>;
   private workflowIssue?: string;
+  private digestClock=()=>new Date();
+  private workflowNextCheck=0;
+  private workflowLastCheck=0;
+  private workflowCheckSignature="";
   private digestStatus: { running: boolean; message: string; issue?: string } = {
     running: false, message: "Waiting for the next scheduled check.",
   };
@@ -1328,17 +1332,19 @@ export default class SupernoteTranscripts extends Plugin implements Controller {
     const active=this.workflowRuns.find(run=>!["complete","empty","failed","uncertain"].includes(run.stage));
     const latest=this.workflowRuns[0];
     const unresolved=this.workflowRuns.find(run=>["failed","uncertain"].includes(run.stage));
+    const issue=this.workflowIssue??(unresolved?.issues.length?unresolved.issues[unresolved.issues.length-1].message:undefined)??
+      (this.config.digestWorkflow?this.dailyDigestStatus.issue:undefined);
     let nextRun:string|undefined;
     const settings=this.digestWorkflowSettings;
     if(settings.schedule.enabled){
-      const now=new Date();
+      const now=this.digestClock();
       for(let offset=0;offset<8;offset++){
         const time=new Date(now);time.setDate(time.getDate()+offset);time.setHours(settings.schedule.hour,settings.schedule.minute,0,0);
         if(time>now&&settings.schedule.weekdays.includes(time.getDay())){nextRun=time.toISOString();break;}
       }
     }
     return {running:this.workflowRunning,stage:this.workflowRunning?(active?.stage??"Preparing digest"):"Ready",...(nextRun?{nextRun}:{}),
-      ...(this.workflowIssue?{issue:this.workflowIssue}:unresolved?.issues.length?{issue:unresolved.issues[unresolved.issues.length-1].message}:{}),
+      ...(issue?{issue}:{}),
       runs:this.workflowRuns.map(run=>({id:run.id,stage:run.stage,settings:clone(run.settings),range:clone(run.range),
         createdAt:run.createdAt,updatedAt:run.updatedAt,...(run.path?{path:run.path}:{}),issues:clone(run.issues),
         sourceCount:run.input?.sources.length??0,hasGenerated:run.generated!==undefined,warnings:[...(run.input?.warnings??[])]}))};
@@ -1348,6 +1354,7 @@ export default class SupernoteTranscripts extends Plugin implements Controller {
     const next=normalizeDigestWorkflowSettings(settings);
     if(isDataPath(next.folder,this.activeSupportFolder))throw Error("Choose a digest folder outside plugin support data.");
     const before=this.config.digestWorkflow;
+    this.workflowNextCheck=0;
     this.config.digestWorkflow=next;
     try{await this.saveConfig();}
     catch(error){this.config.digestWorkflow=before;throw error;}
@@ -1382,6 +1389,7 @@ export default class SupernoteTranscripts extends Plugin implements Controller {
             ...(note?{promptPath:note.path,promptHash:note.hash}:{})}};
       },
       generate:(input,markDispatched)=>this.generateDigestText(input,markDispatched),
+      now:()=>this.digestClock(),
     });
   }
   private get digestStateFile(){
@@ -1432,13 +1440,20 @@ export default class SupernoteTranscripts extends Plugin implements Controller {
     if(this.initializing||this.disposed||this.workflowRunning||this.task||!this.active||this.stateStorageIssue||this.supportStorageIssue)return;
     try{
       if(this.config.digestWorkflow)normalizeDigestWorkflowSettings(this.config.digestWorkflow);
+      const settings=this.digestWorkflowSettings,clock=this.digestClock(),key=JSON.stringify([settings,clock.getTimezoneOffset()]),now=clock.getTime();
+      if(key===this.workflowCheckSignature&&now>=this.workflowLastCheck&&now<this.workflowNextCheck)return;
+      let checked=false;
       await this.withDigestLock(async()=>{
         if(this.workflowRunning||this.task)return;
+        checked=true;
         this.workflowRuns=await this.digestEngine.history();
         this.workflowAutomatic=true;
-        try{await this.digestEngine.tick(this.digestWorkflowSettings);this.workflowRuns=await this.digestEngine.history();}
+        try{await this.digestEngine.tick(settings);this.workflowRuns=await this.digestEngine.history();}
         finally{this.workflowAutomatic=false;this.finishDigestWork();}
       });
+      if(!checked)return;
+      this.workflowCheckSignature=key;this.workflowLastCheck=now;
+      this.workflowNextCheck=settings.schedule.enabled?Date.parse(this.digestWorkflowStatus.nextRun??new Date(now+60_000).toISOString()):Infinity;
     }catch(error){this.workflowIssue=readable(error);}
     this.emit();
   }
@@ -1522,6 +1537,13 @@ export default class SupernoteTranscripts extends Plugin implements Controller {
     }finally{this.digestProviderActive=false;this.progress.running=false;this.emit();}
   }
   get dailyDigestStatus() {
+    if(this.config.digestWorkflow){
+      try{
+        const raw=localStorage.getItem(`${this.devicePrefix}:daily-digest-v1`),saved=raw?JSON.parse(raw):undefined;
+        if(saved?.issue||saved?.pending)return {running:!!this.digestWork,message:"A previous digest needs attention.",
+          issue:typeof saved.issue?.message==="string"?saved.issue.message:"A previous digest is ready to recover."};
+      }catch{return {running:false,message:"A previous digest needs attention.",issue:"The previous digest state could not be read safely. Restore it from a backup before retrying."};}
+    }
     return this.dailyDigestSettings.enabled ? this.digestStatus : { running:false, message:"Daily digest is off." };
   }
   async retryDailyDigest() { await this.checkDailyDigest(true,!!this.config.digestWorkflow); }
@@ -1558,6 +1580,7 @@ export default class SupernoteTranscripts extends Plugin implements Controller {
     if (this.digestWork) return this.digestWork;
     if (this.initializing || this.disposed || this.stateStorageIssue) return Promise.resolve();
     const settings = { ...this.dailyDigestSettings };
+    if(pendingOnly&&retry)settings.enabled=true;
     const key = `${this.devicePrefix}:daily-digest-v1`;
     const current = localStorage.getItem(key);
     if ((!settings.enabled && current === null) || !this.active) return Promise.resolve();

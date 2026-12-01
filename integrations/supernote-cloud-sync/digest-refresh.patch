@@ -1,0 +1,1152 @@
+diff --git a/README.md b/README.md
+index 567156d..b9fa4dc 100644
+--- a/README.md
++++ b/README.md
+@@ -50,6 +50,24 @@ after a run ends; partial or interrupted runs are identified, and files not
+ reached because an inventory is incomplete are reported as not checked. Use
+ Activity to review the results, open the activity, or copy its log.
+ 
++### Transcripts source refresh
++
++Supernote Transcripts can call the installed plugin's
++`refreshForTranscripts("cloud" | "wifi")` method to refresh notebooks before
++transcription. It downloads `.note` files from the configured Mirror folders,
++skips the Paired folder, protects changes to vault copies, and records progress
++in Activity. The refresh leaves remote files untouched and does not run
++Automations or open setup. Cloud requires a valid sign-in. Wi-Fi requires a
++saved address on this Obsidian installation and Browse & Access open on the
++Supernote.
++
++The promise resolves after the Mirror manifest is saved. Proceed with
++transcription only when the result has `complete: true`. The refresh creates
++missing notebooks and verifies current copies. When a remote update requires
++replacing an existing notebook, sync it in Supernote Cloud Sync first. Listing,
++download, and vault conflicts are reported through `warnings` when the refresh
++is incomplete. Missing setup or an unreachable Wi-Fi device can reject the call.
++
+ ### Wi-Fi notebook conflicts
+ 
+ When a Wi-Fi notebook and its mirrored vault file have both changed, the
+diff --git a/src/main.ts b/src/main.ts
+index 1c48d23..e5b3109 100644
+--- a/src/main.ts
++++ b/src/main.ts
+@@ -95,6 +95,7 @@ import {
+   SyncManifestTransaction,
+   type ExportFormat,
+   type SyncManifest,
++  type SyncManifestFile,
+ } from "./sync/manifest";
+ import {
+   emptyInstanceState,
+@@ -228,6 +229,11 @@ interface PluginData {
+   missingCloudNotes: string[];
+ }
+ 
++export interface TranscriptsSourceRefreshResult {
++  complete: boolean;
++  warnings?: string[];
++}
++
+ interface WifiMirrorConnection {
+   client: SupernoteDeviceClient;
+   address: string;
+@@ -1802,6 +1808,7 @@ export default class SupernoteSyncPlugin extends Plugin {
+     directoryId: string,
+     remotePath: string,
+     listDirectory: (directoryId: string) => Promise<readonly CloudItem[]>,
++    include: (item: CloudItem, path: string) => boolean = () => true,
+   ): Promise<{
+     files: Array<{ file: CloudFile; remotePath: string }>;
+     directories: Array<{ remoteId: string; remotePath: string }>;
+@@ -1812,11 +1819,13 @@ export default class SupernoteSyncPlugin extends Plugin {
+     const directories = [{ remoteId: directoryId, remotePath: base }];
+     for (const item of await listDirectory(directoryId)) {
+       const itemPath = `${base}/${item.fileName}`;
++      if (!include(item, itemPath)) continue;
+       if (item.isFolder) {
+         const child = await this.collectCloudInventory(
+           item.id,
+           itemPath,
+           listDirectory,
++          include,
+         );
+         files.push(...child.files);
+         directories.push(...child.directories);
+@@ -1932,24 +1941,14 @@ export default class SupernoteSyncPlugin extends Plugin {
+     address: string,
+     signal: AbortSignal,
+   ): Promise<DeviceBrowserSession> {
+-    const entered = address.trim();
+-    const hasScheme = entered.includes("://");
+-    const url = new URL(hasScheme ? entered : "http://" + entered);
+-    if (!hasScheme && !url.port) {
+-      url.port = "8089";
+-    }
+-    const client = new SupernoteDeviceClient({ baseUrl: url.href });
++    const connection = this.createWifiMirrorConnection(address);
++    const { client } = connection;
+     signal.throwIfAborted();
+     let rootEntries: DeviceFileEntry[] | undefined =
+       await client.listDirectory();
+     signal.throwIfAborted();
+-    this.instanceState.deviceAddress = url.origin;
++    this.instanceState.deviceAddress = connection.address;
+     this.instanceStateStore.save(this.instanceState);
+-    const connection: WifiMirrorConnection = {
+-      client,
+-      address: url.origin,
+-      source: md5(new TextEncoder().encode(url.origin)),
+-    };
+     const listedEntries = new Map<string, DeviceFileEntry>();
+ 
+     return {
+@@ -2023,6 +2022,20 @@ export default class SupernoteSyncPlugin extends Plugin {
+     };
+   }
+ 
++  private createWifiMirrorConnection(address: string): WifiMirrorConnection {
++    const entered = address.trim();
++    const hasScheme = entered.includes("://");
++    const url = new URL(hasScheme ? entered : "http://" + entered);
++    if (!hasScheme && !url.port) {
++      url.port = "8089";
++    }
++    return {
++      client: new SupernoteDeviceClient({ baseUrl: url.href }),
++      address: url.origin,
++      source: md5(new TextEncoder().encode(url.origin)),
++    };
++  }
++
+   private async syncDeviceMirrors(
+     connection: WifiMirrorConnection,
+     selected?: MirroredCloudFolder,
+@@ -2036,17 +2049,32 @@ export default class SupernoteSyncPlugin extends Plugin {
+         await this.rememberMirroredFolder(selected);
+       }
+       const folders = selected ? [selected] : this.data.mirroredFolders;
+-      return collectDeviceMirrorInventory(
+-        folders.map((folder) => folder.remotePath),
+-        (path) =>
+-          connection.client.listFiles(path, (entry) =>
+-            this.isDeviceEntryAvailable(entry),
+-          ),
+-      );
++      return this.listDeviceMirrorNotebooks(connection, folders);
+     });
+     return true;
+   }
+ 
++  private listDeviceMirrorNotebooks(
++    connection: WifiMirrorConnection,
++    folders: readonly MirroredCloudFolder[],
++    transcriptsRefresh = false,
++  ): Promise<{ files: DeviceFileEntry[]; warnings: string[] }> {
++    return collectDeviceMirrorInventory(
++      folders.map((folder) => folder.remotePath),
++      (path) =>
++        transcriptsRefresh &&
++        !this.isDeviceEntryAvailable({
++          relativePath: path,
++          name: "",
++          isDirectory: true,
++        })
++          ? Promise.resolve([])
++          : connection.client.listFiles(path, (entry) =>
++              this.isDeviceEntryAvailable(entry),
++            ),
++    );
++  }
++
+   private isDeviceEntryAvailable(
+     entry: Pick<DeviceFileEntry, "relativePath" | "name" | "isDirectory">,
+   ): boolean {
+@@ -2080,13 +2108,15 @@ export default class SupernoteSyncPlugin extends Plugin {
+     connection: WifiMirrorConnection,
+     loadFiles: () => Promise<{ files: DeviceFileEntry[]; warnings: string[] }>,
+     openNotebook = false,
+-  ): Promise<void> {
++    transcriptsRefresh = false,
++  ): Promise<string[]> {
+     const blocked = this.downloadBlockingReason;
+     if (blocked) {
+       throw new Error(blocked);
+     }
+     const { client, source, address } = connection;
+-    const reuseCloudCopies = !openNotebook && this.reuseCloudCopiesOnWifi;
++    const reuseCloudCopies =
++      !transcriptsRefresh && !openNotebook && this.reuseCloudCopiesOnWifi;
+     this.syncInProgress = true;
+     const activity = this.runs.start({
+       kind: "sync",
+@@ -2108,13 +2138,13 @@ export default class SupernoteSyncPlugin extends Plugin {
+       );
+       const { files, warnings } = await loadFiles();
+       activity.setSyncFiles(files.map((file) => file.relativePath));
+-      if (files.length === 0) {
++      if (files.length === 0 && !transcriptsRefresh) {
+         if (warnings.length > 0) throw new Error(warnings.join("\n"));
+         const empty = "No notebooks found in the selected Mirror folders.";
+         activity.append("stdout", empty + "\n");
+         activity.finish("succeeded");
+-        new Notice(empty);
+-        return;
++        if (!transcriptsRefresh) new Notice(empty);
++        return warnings;
+       }
+       const service = this.createSyncService();
+       const transaction = await SyncManifestTransaction.open(
+@@ -2145,6 +2175,16 @@ export default class SupernoteSyncPlugin extends Plugin {
+       let wifiStateChanged = false;
+       activity.setSyncPhase("Checking Wi-Fi notebooks");
+       await transaction.run(async (manifest) => {
++        if (transcriptsRefresh && warnings.length === 0) {
++          const paths = new Set(
++            files.map((file) => normalizeRelativePath(file.relativePath)),
++          );
++          warnings.push(
++            ...(await this.missingTranscriptsSources(manifest, (entry) =>
++              paths.has(normalizeRelativePath(entry.remotePath)),
++            )),
++          );
++        }
+         for (const group of groups.values()) {
+           if (group.length > 1) {
+             const warning =
+@@ -2181,6 +2221,9 @@ export default class SupernoteSyncPlugin extends Plugin {
+               manifest,
+               reuseCloudCopies,
+               wifiAcknowledgements[conflictId],
++              transcriptsRefresh
++                ? (path) => this.isTranscriptsMirrorPath(path)
++                : undefined,
+             );
+             if (result.wifiVersions) {
+               for (const old of Object.values(wifiConflicts)) {
+@@ -2227,6 +2270,18 @@ export default class SupernoteSyncPlugin extends Plugin {
+                 openedPath = result.vaultPath;
+                 break;
+               case "skipped":
++                if (transcriptsRefresh && result.wifiAcknowledged) {
++                  const warning =
++                    "Kept the previously reviewed vault copy of " +
++                    result.vaultPath;
++                  warnings.push(warning);
++                  activity.updateSyncFile(
++                    file.relativePath,
++                    "needs-attention",
++                    warning,
++                  );
++                  break;
++                }
+                 if (result.reusedCloudCopy) {
+                   reusedCloudCopies += 1;
+                   activity.updateSyncFile(file.relativePath, "reused-cloud");
+@@ -2250,17 +2305,23 @@ export default class SupernoteSyncPlugin extends Plugin {
+                 }
+                 openedPath = result.vaultPath;
+                 break;
+-              case "protected":
++              case "protected": {
++                const detail = result.downloadOnlyUpdateRequired
++                  ? "The device has a different copy. Sync this notebook in Supernote Cloud Sync before running Transcripts."
++                  : "Kept the existing vault copy. Open Activity to review the versions.";
+                 activity.updateSyncFile(
+                   file.relativePath,
+                   "needs-attention",
+-                  "Kept the existing vault copy. Open Activity to review the versions.",
++                  detail,
+                 );
+                 warnings.push(
+-                  "Kept the existing vault copy of " + result.vaultPath,
++                  result.downloadOnlyUpdateRequired
++                    ? `${result.vaultPath}: ${detail}`
++                    : "Kept the existing vault copy of " + result.vaultPath,
+                 );
+                 if (openNotebook) openedPath = result.vaultPath;
+                 break;
++              }
+               case "source-conflict":
+                 activity.updateSyncFile(
+                   file.relativePath,
+@@ -2306,7 +2367,7 @@ export default class SupernoteSyncPlugin extends Plugin {
+       if (wifiStateChanged) {
+         this.saveWifiConflictState(wifiConflicts, wifiAcknowledgements);
+       }
+-      runAutomations = downloaded > 0;
++      runAutomations = !transcriptsRefresh && downloaded > 0;
+       const summary =
+         `${downloaded} downloaded, ${unchanged} unchanged` +
+         (reusedCloudCopies > 0
+@@ -2328,18 +2389,20 @@ export default class SupernoteSyncPlugin extends Plugin {
+         }
+         await this.app.workspace.getLeaf("tab").openFile(file);
+       } else if (
++        !transcriptsRefresh &&
+         downloaded + unchanged + reusedCloudCopies === 0 &&
+         warnings[0]
+       ) {
+         throw new Error(warnings[0]);
+       }
+       activity.finish(syncCompletionOutcome(warnings.length));
+-      if (!openNotebook || warnings.length > 0) {
++      if (!transcriptsRefresh && (!openNotebook || warnings.length > 0)) {
+         const details = warnings.length
+           ? "\n" + warnings.slice(0, 3).join("\n")
+           : "";
+         new Notice("Supernote Wi-Fi: " + summary + details, 8_000);
+       }
++      return warnings;
+     } catch (error) {
+       activity.setSyncPhase(errorMessage(error));
+       activity.append("stderr", errorMessage(error) + "\n");
+@@ -2353,6 +2416,230 @@ export default class SupernoteSyncPlugin extends Plugin {
+     }
+   }
+ 
++  /**
++   * Refresh configured Mirror notebooks for Supernote Transcripts. The caller
++   * may start transcription only after the download transaction completes.
++   */
++  async refreshForTranscripts(
++    transport: "cloud" | "wifi",
++  ): Promise<TranscriptsSourceRefreshResult> {
++    const blocked = this.wifiMirrorBlockingReason;
++    if (blocked) throw new Error(blocked);
++    if (transport === "cloud") {
++      if (!this.isLoggedIn)
++        throw new Error("Sign in to Supernote Cloud first.");
++      return this.refreshCloudNotebooksForTranscripts();
++    }
++
++    if (transport !== "wifi") throw new Error("Choose Cloud or Wi-Fi.");
++    const address = this.instanceState.deviceAddress;
++    if (!address) {
++      throw new Error(
++        "Connect to your Supernote in Browse & Access before refreshing over Wi-Fi.",
++      );
++    }
++    let connection: WifiMirrorConnection;
++    try {
++      connection = this.createWifiMirrorConnection(address);
++    } catch (error) {
++      throw new Error(
++        "The saved Supernote address is invalid. Reconnect in Supernote Cloud Sync.",
++        { cause: error },
++      );
++    }
++    const warnings = await this.downloadDeviceNotebooks(
++      connection,
++      async () => {
++        try {
++          await connection.client.listDirectory();
++        } catch (error) {
++          throw new Error(
++            "The saved Supernote address is unavailable. Leave Browse & Access open and reconnect in Supernote Cloud Sync.",
++            { cause: error },
++          );
++        }
++        return this.listDeviceMirrorNotebooks(
++          connection,
++          this.data.mirroredFolders,
++          true,
++        );
++      },
++      false,
++      true,
++    );
++    return { complete: warnings.length === 0, warnings };
++  }
++
++  private isTranscriptsMirrorPath(path: string): boolean {
++    if (!this.sendToSupernoteEnabled) return true;
++    const paired = mirrorPathKey(
++      `${normalizeRelativePath(this.settings.targetFolder)}/${normalizeRelativePath(this.settings.pushFolder)}`,
++    );
++    const candidate = mirrorPathKey(path);
++    return candidate !== paired && !candidate.startsWith(paired + "/");
++  }
++
++  private async missingTranscriptsSources(
++    manifest: SyncManifest,
++    isListed: (entry: SyncManifestFile) => boolean,
++  ): Promise<string[]> {
++    const warnings: string[] = [];
++    for (const entry of Object.values(manifest.files)) {
++      if (
++        !this.isDeviceEntryAvailable({
++          relativePath: entry.remotePath,
++          name: entry.fileName,
++          isDirectory: false,
++        }) ||
++        !this.isTranscriptsMirrorPath(entry.vaultPath) ||
++        !this.data.mirroredFolders.some((folder) =>
++          remotePathIsAtOrBelow(entry.remotePath, folder.remotePath),
++        ) ||
++        isListed(entry) ||
++        !(await this.vaultStore.exists(entry.vaultPath))
++      ) {
++        continue;
++      }
++      warnings.push(
++        `${entry.remotePath}: This notebook is missing from the selected source. Review the remaining vault copy in Supernote Cloud Sync.`,
++      );
++    }
++    return warnings;
++  }
++
++  private async refreshCloudNotebooksForTranscripts(): Promise<TranscriptsSourceRefreshResult> {
++    this.syncInProgress = true;
++    const activity = this.runs.start({
++      kind: "sync",
++      label: "Refreshing Mirror for Transcripts",
++      engine: "cloud",
++      model: "mirror",
++    });
++    const warnings: string[] = [];
++    const noteFiles = new Map<
++      string,
++      { file: CloudFile; remotePath: string }
++    >();
++    const listed = new Map<string, Promise<CloudItem[]>>();
++    const listDirectory = (id: string) => {
++      let listing = listed.get(id);
++      if (!listing) {
++        listing = this.cloud.listDirectory(id);
++        listed.set(id, listing);
++      }
++      return listing;
++    };
++    const include = (item: CloudItem, path: string) =>
++      this.isDeviceEntryAvailable({
++        relativePath: path,
++        isDirectory: item.isFolder,
++        name: item.fileName,
++      });
++    try {
++      activity.setSyncPhase("Listing Cloud notebooks");
++      for (const folder of this.data.mirroredFolders) {
++        try {
++          if (
++            !this.isDeviceEntryAvailable({
++              relativePath: folder.remotePath,
++              isDirectory: true,
++              name: "",
++            })
++          )
++            continue;
++          const id = await resolveCloudMirrorFolder(
++            folder.directoryId,
++            folder.remotePath,
++            listDirectory,
++          );
++          const { files } = await this.collectCloudInventory(
++            id,
++            folder.remotePath,
++            listDirectory,
++            include,
++          );
++          for (const input of files) noteFiles.set(input.file.id, input);
++        } catch (error) {
++          if (error instanceof SupernoteAuthExpiredError) throw error;
++          warnings.push(`${folder.remotePath}: ${errorMessage(error)}`);
++        }
++      }
++      activity.setSyncFiles(
++        [...noteFiles.values()].map(({ remotePath }) => remotePath),
++      );
++      activity.setSyncPhase("Checking Cloud notebooks");
++      const service = this.createSyncService();
++      const transaction = await SyncManifestTransaction.open(
++        this.vaultStore,
++        service.manifestPath,
++      );
++      await transaction.run(async (manifest) => {
++        if (warnings.length === 0) {
++          const paths = new Set(
++            [...noteFiles.values()].map(({ remotePath }) =>
++              normalizeRelativePath(remotePath),
++            ),
++          );
++          warnings.push(
++            ...(await this.missingTranscriptsSources(
++              manifest,
++              (entry) =>
++                noteFiles.has(entry.remoteId) ||
++                (entry.awaitingCloud === true &&
++                  paths.has(normalizeRelativePath(entry.remotePath))),
++            )),
++          );
++        }
++        service.planMirrorPaths(noteFiles.values(), manifest);
++        for (const input of noteFiles.values()) {
++          const { remotePath } = input;
++          try {
++            const result = await service.mirrorFile(
++              input,
++              manifest,
++              false,
++              (stage) => activity.updateSyncFile(remotePath, stage),
++              (path) => this.isTranscriptsMirrorPath(path),
++            );
++            switch (result.status) {
++              case "mirrored":
++                activity.updateSyncFile(remotePath, "downloaded");
++                break;
++              case "skipped":
++                activity.updateSyncFile(remotePath, "unchanged");
++                break;
++              default: {
++                const detail = result.downloadOnlyUpdateRequired
++                  ? "Cloud has a different copy. Sync this notebook in Supernote Cloud Sync before running Transcripts."
++                  : "Kept the existing vault copy. Review the notebook in Supernote Cloud Sync.";
++                activity.updateSyncFile(remotePath, "needs-attention", detail);
++                warnings.push(`${remotePath}: ${detail}`);
++              }
++            }
++          } catch (error) {
++            activity.updateSyncFile(remotePath, "failed", errorMessage(error));
++            if (error instanceof SupernoteAuthExpiredError) throw error;
++            warnings.push(`${remotePath}: ${errorMessage(error)}`);
++          }
++        }
++      });
++      for (const warning of warnings) activity.append("stderr", `${warning}\n`);
++      activity.finish(syncCompletionOutcome(warnings.length));
++    } catch (error) {
++      const detail =
++        error instanceof SupernoteAuthExpiredError
++          ? "Supernote Cloud sign-in expired. Sign in again in Supernote Cloud Sync."
++          : errorMessage(error);
++      warnings.push(detail);
++      activity.setSyncPhase(detail);
++      for (const warning of warnings) activity.append("stderr", `${warning}\n`);
++      activity.finish("failed");
++    } finally {
++      this.syncInProgress = false;
++    }
++    return { complete: warnings.length === 0, warnings };
++  }
++
+   async syncMirroredNotebooks(runAutomations = true): Promise<boolean> {
+     if (this.syncInProgress) {
+       new Notice("A Supernote sync is already running.");
+diff --git a/src/sync/obsidian-vault-store.ts b/src/sync/obsidian-vault-store.ts
+index 6a165eb..1648ae5 100644
+--- a/src/sync/obsidian-vault-store.ts
++++ b/src/sync/obsidian-vault-store.ts
+@@ -145,6 +145,20 @@ export class ObsidianVaultStore implements VaultStore {
+     );
+   }
+ 
++  async createBinaryIfAbsent(
++    path: string,
++    content: Uint8Array,
++  ): Promise<boolean> {
++    if (await this.exists(path)) return false;
++    try {
++      await this.createBinary(path, content);
++      return true;
++    } catch (error) {
++      if (await this.exists(path)) return false;
++      throw error;
++    }
++  }
++
+   async listFiles(path: string): Promise<string[]> {
+     const normalizedPath = normalizePath(path);
+     // Obsidian's adapter has no portable recursive-list operation. The
+diff --git a/src/sync/sync-service.ts b/src/sync/sync-service.ts
+index 0721b5d..44dbb4f 100644
+--- a/src/sync/sync-service.ts
++++ b/src/sync/sync-service.ts
+@@ -51,6 +51,7 @@ export interface MirrorResult {
+   reusedCloudCopy?: true;
+   wifiVersions?: WifiMirrorVersions;
+   wifiAcknowledged?: true;
++  downloadOnlyUpdateRequired?: true;
+   wifiConflictReason?: string;
+ }
+ 
+@@ -255,6 +256,7 @@ export class SyncService {
+     callerManifest?: SyncManifest,
+     useCloudVersion = false,
+     onProgress?: MirrorProgress,
++    allowDownloadOnlyPath?: (vaultPath: string) => boolean,
+   ): Promise<MirrorResult> {
+     onProgress?.("checking");
+     const manifest =
+@@ -295,6 +297,13 @@ export class SyncService {
+       existing.vaultPath.startsWith(`${this.targetFolder}/`)
+         ? existing.vaultPath
+         : allocatedVaultPath(this.targetFolder, input, manifest));
++    if (
++      allowDownloadOnlyPath &&
++      (!allowDownloadOnlyPath(vaultPath) ||
++        (existing && existing.vaultPath !== vaultPath))
++    ) {
++      return { status: "protected", vaultPath };
++    }
+     let localBytes = await this.vault.readBinary(vaultPath);
+     if (plannedVaultPath && existing && existing.vaultPath !== vaultPath) {
+       const previousBytes = await this.vault.readBinary(existing.vaultPath);
+@@ -351,6 +360,12 @@ export class SyncService {
+       existing.vaultPath === vaultPath &&
+       localBytes !== null
+     ) {
++      if (
++        allowDownloadOnlyPath &&
++        !(await this.localCopyUnchanged(vaultPath, md5(localBytes)))
++      ) {
++        return { status: "protected", vaultPath };
++      }
+       if (existing.awaitingCloud) {
+         const adopted = {
+           ...existing,
+@@ -374,6 +389,14 @@ export class SyncService {
+       };
+     }
+ 
++    if (allowDownloadOnlyPath && localBytes !== null) {
++      return {
++        status: "protected",
++        vaultPath,
++        downloadOnlyUpdateRequired: true,
++      };
++    }
++
+     let bytes: Uint8Array;
+     try {
+       onProgress?.("downloading");
+@@ -401,11 +424,19 @@ export class SyncService {
+         : {}),
+     };
+ 
+-    if (existing?.deviceRevision) {
+-      if (!sameMd5(md5(bytes), descriptor.md5)) {
+-        throw new Error(`Cloud checksum did not match for ${remotePath}`);
++    if (
++      (allowDownloadOnlyPath || existing?.deviceRevision) &&
++      !sameMd5(md5(bytes), descriptor.md5)
++    ) {
++      throw new Error(`Cloud checksum did not match for ${remotePath}`);
++    }
++    if (allowDownloadOnlyPath) {
++      if (!(await this.createBinaryIfAbsent(vaultPath, bytes))) {
++        return { status: "protected", vaultPath };
+       }
++    } else {
+       if (
++        existing?.deviceRevision &&
+         !(await this.localCopyUnchanged(
+           vaultPath,
+           localBytes === null ? null : md5(localBytes),
+@@ -413,8 +444,8 @@ export class SyncService {
+       ) {
+         return { status: "protected", vaultPath };
+       }
++      await this.vault.writeBinary(vaultPath, bytes);
+     }
+-    await this.vault.writeBinary(vaultPath, bytes);
+     if (existing && existing.remoteId !== input.file.id) {
+       delete manifest.files[existing.remoteId];
+     }
+@@ -436,9 +467,13 @@ export class SyncService {
+     manifest: SyncManifest,
+     reuseCloudCopy = false,
+     acknowledgement?: WifiMirrorAcknowledgement,
++    allowDownloadOnlyPath?: (vaultPath: string) => boolean,
+   ): Promise<MirrorResult> {
+     const target = this.deviceMirrorTarget(file, manifest);
+     const { remotePath, existing, vaultPath } = target;
++    if (allowDownloadOnlyPath && !allowDownloadOnlyPath(vaultPath)) {
++      return { status: "protected", vaultPath };
++    }
+     if (target.ambiguous) {
+       return { status: "source-conflict", vaultPath };
+     }
+@@ -548,6 +583,12 @@ export class SyncService {
+       previous &&
+       (!previous.reusedCloudCopy || reuseCloudCopy)
+     ) {
++      if (
++        allowDownloadOnlyPath &&
++        !(await this.localCopyUnchanged(vaultPath, localMd5))
++      ) {
++        return { status: "protected", vaultPath };
++      }
+       return sameMd5(localMd5, previous.md5)
+         ? { status: "skipped", vaultPath }
+         : conflict("source-conflict", knownDeviceMd5);
+@@ -587,15 +628,29 @@ export class SyncService {
+       );
+     }
+     const shouldWrite = localMd5 === null || !sameMd5(localMd5, checksum);
++    if (allowDownloadOnlyPath && shouldWrite && localMd5 !== null) {
++      return {
++        status: "protected",
++        vaultPath,
++        downloadOnlyUpdateRequired: true,
++      };
++    }
+     const pageCount =
+       shouldWrite || existing?.pageCount === undefined
+         ? await this.readNotebookPageCount(vaultPath, checksum, bytes)
+         : existing.pageCount;
+-    if (shouldWrite) {
+-      if (!(await this.localCopyUnchanged(vaultPath, localMd5))) {
++    if (allowDownloadOnlyPath && shouldWrite) {
++      if (!(await this.createBinaryIfAbsent(vaultPath, bytes))) {
+         return { status: "protected", vaultPath };
+       }
+-      await this.vault.writeBinary(vaultPath, bytes);
++    } else {
++      if (
++        (shouldWrite || allowDownloadOnlyPath) &&
++        !(await this.localCopyUnchanged(vaultPath, localMd5))
++      ) {
++        return { status: "protected", vaultPath };
++      }
++      if (shouldWrite) await this.vault.writeBinary(vaultPath, bytes);
+     }
+     this.writeDeviceManifestEntry(
+       manifest,
+@@ -849,6 +904,16 @@ export class SyncService {
+     }
+   }
+ 
++  private async createBinaryIfAbsent(
++    path: string,
++    bytes: Uint8Array,
++  ): Promise<boolean> {
++    if (!this.vault.createBinaryIfAbsent) {
++      throw new Error("This vault cannot refresh notebooks safely.");
++    }
++    return this.vault.createBinaryIfAbsent(path, bytes);
++  }
++
+   private async localCopyUnchanged(
+     path: string,
+     before: string | null,
+diff --git a/src/sync/vault-store.ts b/src/sync/vault-store.ts
+index e967b6f..7d0a42d 100644
+--- a/src/sync/vault-store.ts
++++ b/src/sync/vault-store.ts
+@@ -6,6 +6,7 @@ export interface VaultStore {
+   readBinary(path: string): Promise<Uint8Array | null>;
+   writeText(path: string, content: string): Promise<void>;
+   writeBinary(path: string, content: Uint8Array): Promise<void>;
++  createBinaryIfAbsent?(path: string, content: Uint8Array): Promise<boolean>;
+   listFiles(path: string): Promise<string[]>;
+   delete(path: string): Promise<void>;
+ }
+diff --git a/tests/obsidian-vault-store.test.ts b/tests/obsidian-vault-store.test.ts
+index f3a9cde..3e65f69 100644
+--- a/tests/obsidian-vault-store.test.ts
++++ b/tests/obsidian-vault-store.test.ts
+@@ -119,6 +119,33 @@ describe("ObsidianVaultStore", () => {
+     expect(vault.modify).not.toHaveBeenCalled();
+   });
+ 
++  it("does not overwrite a notebook created while preparing its directory", async () => {
++    const path = "Mirror/new.note";
++    let concurrentFile: { path: string } | null = null;
++    const vault = {
++      adapter: { exists: vi.fn(async () => false) },
++      getAbstractFileByPath: vi.fn((query: string) =>
++        query === path ? concurrentFile : null,
++      ),
++      createFolder: vi.fn(async () => {
++        concurrentFile = { path };
++      }),
++      createBinary: vi.fn(async () => {
++        throw new Error("File already exists");
++      }),
++      modifyBinary: vi.fn(),
++    } as unknown as Vault;
++
++    await expect(
++      new ObsidianVaultStore(vault, fileManager()).createBinaryIfAbsent(
++        path,
++        new Uint8Array([2]),
++      ),
++    ).resolves.toBe(false);
++    expect(vault.createBinary).toHaveBeenCalledOnce();
++    expect(vault.modifyBinary).not.toHaveBeenCalled();
++  });
++
+   it("lists indexed files recursively beneath a writable subtree", async () => {
+     const getFiles = vi.fn(() => {
+       throw new Error("Whole-vault scan should not run");
+diff --git a/tests/transcripts-source-refresh.test.ts b/tests/transcripts-source-refresh.test.ts
+new file mode 100644
+index 0000000..ed69414
+--- /dev/null
++++ b/tests/transcripts-source-refresh.test.ts
+@@ -0,0 +1,365 @@
++import SparkMD5 from "spark-md5";
++import { describe, expect, it, vi } from "vitest";
++
++import type { CloudFile } from "../src/cloud/types";
++import SupernoteSyncPlugin from "../src/main";
++import { emptyInstanceState } from "../src/sync/instance-state";
++import { emptyManifest } from "../src/sync/manifest";
++
++const { requestUrl, openModal, showNotice } = vi.hoisted(() => ({
++  requestUrl: vi.fn(),
++  openModal: vi.fn(),
++  showNotice: vi.fn(),
++}));
++
++vi.mock("obsidian", async (importOriginal) => {
++  const stub = await importOriginal<typeof import("./obsidian-stub")>();
++  return {
++    ...stub,
++    Component: class {},
++    FileView: class {},
++    FuzzySuggestModal: class {},
++    MarkdownRenderChild: class {},
++    Plugin: class {},
++    PluginSettingTab: class {},
++    normalizePath: (path: string) => path,
++    requestUrl,
++    Modal: class extends stub.Modal {
++      override open(): void {
++        openModal();
++      }
++    },
++    Notice: class {
++      constructor(message: string) {
++        showNotice(message);
++      }
++    },
++  };
++});
++
++const data = new Uint8Array([42]);
++const checksum = SparkMD5.ArrayBuffer.hash(data.buffer);
++const cloudFile: CloudFile = {
++  id: "note",
++  directoryId: "notes",
++  fileName: "Daily.note",
++  isFolder: false,
++  md5: checksum,
++  size: data.byteLength,
++  createTime: 1,
++  updateTime: 2,
++};
++const vaultPath = "Mirror/Note/Daily.note";
++
++const harness = () => {
++  requestUrl.mockReset();
++  openModal.mockReset();
++  showNotice.mockReset();
++  const plugin = Reflect.construct(
++    SupernoteSyncPlugin,
++    [],
++  ) as SupernoteSyncPlugin;
++  const writes = new Map<string, Uint8Array>();
++  const text = new Map<string, string>();
++  const vault = {
++    exists: vi.fn(async (path: string) => writes.has(path) || text.has(path)),
++    readBinary: vi.fn(async (path: string) => writes.get(path) ?? null),
++    readText: vi.fn(async (path: string) => text.get(path) ?? null),
++    getRevision: vi.fn(async (path: string) => text.get(path) ?? null),
++    writeBinary: vi.fn(async (path: string, bytes: Uint8Array) => {
++      writes.set(path, bytes);
++    }),
++    createBinaryIfAbsent: vi.fn(async (path: string, bytes: Uint8Array) => {
++      if (writes.has(path)) return false;
++      writes.set(path, bytes);
++      return true;
++    }),
++    writeText: vi.fn(async (path: string, content: string) => {
++      text.set(path, content);
++    }),
++    delete: vi.fn(),
++  };
++  const cloud = {
++    accessToken: "fake",
++    listDirectory: vi.fn(async () => [
++      cloudFile,
++      { ...cloudFile, id: "pdf", fileName: "Guide.pdf" },
++      { ...cloudFile, id: "pair", fileName: "Pair", isFolder: true },
++    ]),
++    getDownloadDescriptor: vi.fn(async () => ({
++      md5: checksum,
++      url: "https://example.invalid/note",
++    })),
++    download: vi.fn(async () => data),
++    uploadFiles: vi.fn(),
++    deleteFile: vi.fn(),
++  };
++  const reconcilePair = vi.fn();
++  const runWatchHooks = vi.fn();
++  const instanceState = {
++    ...emptyInstanceState(),
++    deviceAddress: "http://192.168.0.20:8089",
++    runAutomationsOnThisDevice: true,
++    reuseCloudCopiesOnWifi: true,
++  };
++  const saveInstanceState = vi.fn();
++  Object.assign(plugin, {
++    data: {
++      mirroredFolders: [{ directoryId: "notes", remotePath: "/Note" }],
++      sendToSupernoteEnabled: true,
++      lastSyncOutcome: "succeeded",
++      settings: { targetFolder: "Mirror", pushFolder: "Note/Pair" },
++    },
++    cloud,
++    vaultStore: vault,
++    instanceState,
++    instanceStateStore: { save: saveInstanceState },
++    getNotebookService: () => ({
++      open: async () => ({
++        descriptor: { pageCount: 1 },
++        close() {},
++      }),
++    }),
++    createPairSyncService: reconcilePair,
++    runConfiguredWatchHooks: runWatchHooks,
++  });
++  const expectNoWritebackOrInteraction = () => {
++    expect(cloud.uploadFiles).not.toHaveBeenCalled();
++    expect(cloud.deleteFile).not.toHaveBeenCalled();
++    expect(vault.delete).not.toHaveBeenCalled();
++    expect(reconcilePair).not.toHaveBeenCalled();
++    expect(runWatchHooks).not.toHaveBeenCalled();
++    expect(openModal).not.toHaveBeenCalled();
++    expect(showNotice).not.toHaveBeenCalled();
++  };
++  return {
++    plugin,
++    cloud,
++    writes,
++    vault,
++    instanceState,
++    saveInstanceState,
++    expectNoWritebackOrInteraction,
++  };
++};
++
++const listing = (entries: Array<Record<string, unknown>>) => ({
++  status: 200,
++  text: `const json = '${JSON.stringify({ fileList: entries })}';`,
++});
++const wifiInventory = () => {
++  requestUrl
++    .mockResolvedValueOnce(listing([{ name: "Note", isDirectory: true }]))
++    .mockResolvedValueOnce(
++      listing([
++        { name: "Daily.note", isDirectory: false, size: 1 },
++        { name: "Guide.pdf", isDirectory: false, size: 1 },
++        { name: "Pair", isDirectory: true },
++      ]),
++    );
++};
++
++describe("Transcripts source refresh", () => {
++  it("Cloud waits for the vault transaction and only fetches selected notebooks", async () => {
++    const { plugin, cloud, vault, writes, expectNoWritebackOrInteraction } =
++      harness();
++    let started!: () => void;
++    const saving = new Promise<void>((resolve) => (started = resolve));
++    let finish!: () => void;
++    const savingGate = new Promise<void>((resolve) => (finish = resolve));
++    vault.writeText.mockImplementationOnce(async () => {
++      started();
++      await savingGate;
++    });
++    const refresh = plugin.refreshForTranscripts("cloud");
++    try {
++      await saving;
++      expect(plugin.isSyncRunning).toBe(true);
++      await expect(plugin.refreshForTranscripts("wifi")).rejects.toThrow(
++        "current Supernote sync",
++      );
++      expect(writes.get(vaultPath)).toEqual(data);
++      expect(cloud.listDirectory.mock.calls).toEqual([["notes"]]);
++      expect(cloud.getDownloadDescriptor.mock.calls).toEqual([["note"]]);
++      expect(plugin.syncActivity.runs.records()[0]?.status).toBe("running");
++    } finally {
++      finish();
++    }
++    await expect(refresh).resolves.toMatchObject({ complete: true });
++    expect(plugin.isSyncRunning).toBe(false);
++    expect(plugin.syncActivity.runs.records()[0]?.status).toBe("succeeded");
++    expectNoWritebackOrInteraction();
++  });
++
++  it("propagates Cloud download and manifest failures as incomplete", async () => {
++    const { plugin, cloud, vault, expectNoWritebackOrInteraction } = harness();
++    cloud.download.mockRejectedValueOnce(new Error("download interrupted"));
++    await expect(plugin.refreshForTranscripts("cloud")).resolves.toEqual({
++      complete: false,
++      warnings: [expect.stringContaining("download interrupted")],
++    });
++    vault.writeText.mockRejectedValueOnce(new Error("vault unavailable"));
++    await expect(plugin.refreshForTranscripts("cloud")).resolves.toEqual({
++      complete: false,
++      warnings: [expect.stringContaining("vault unavailable")],
++    });
++    expect(plugin.lastSyncOutcome).toBe("succeeded");
++    expectNoWritebackOrInteraction();
++  });
++
++  it("preserves an edit made while a Cloud download is pending", async () => {
++    const { plugin, cloud, writes, vault, expectNoWritebackOrInteraction } =
++      harness();
++    const edited = new Uint8Array([7]);
++    cloud.download.mockImplementationOnce(async () => {
++      writes.set(vaultPath, edited);
++      return data;
++    });
++    await expect(plugin.refreshForTranscripts("cloud")).resolves.toEqual({
++      complete: false,
++      warnings: [expect.stringContaining("Kept the existing vault copy")],
++    });
++    expect(vault.writeBinary).not.toHaveBeenCalled();
++    expect(writes.get(vaultPath)).toEqual(edited);
++    expectNoWritebackOrInteraction();
++  });
++
++  it("requires ordinary sync to replace a previously mirrored Cloud notebook", async () => {
++    const { plugin, cloud, writes, vault, expectNoWritebackOrInteraction } =
++      harness();
++    await expect(plugin.refreshForTranscripts("cloud")).resolves.toMatchObject({
++      complete: true,
++    });
++    const changed = new Uint8Array([99]);
++    cloud.getDownloadDescriptor.mockResolvedValueOnce({
++      md5: SparkMD5.ArrayBuffer.hash(changed.buffer),
++      url: "https://example.invalid/new-copy",
++    });
++
++    await expect(plugin.refreshForTranscripts("cloud")).resolves.toEqual({
++      complete: false,
++      warnings: [expect.stringContaining("Sync this notebook")],
++    });
++    expect(cloud.download).toHaveBeenCalledOnce();
++    expect(vault.writeBinary).not.toHaveBeenCalled();
++    expect(writes.get(vaultPath)).toEqual(data);
++    expectNoWritebackOrInteraction();
++  });
++
++  it("rechecks a seemingly unchanged notebook after the Cloud descriptor request", async () => {
++    const { plugin, cloud, writes, vault, expectNoWritebackOrInteraction } =
++      harness();
++    await expect(plugin.refreshForTranscripts("cloud")).resolves.toMatchObject({
++      complete: true,
++    });
++    const edited = new Uint8Array([9]);
++    cloud.getDownloadDescriptor.mockImplementationOnce(async () => {
++      writes.set(vaultPath, edited);
++      return { md5: checksum, url: "https://example.invalid/note" };
++    });
++
++    await expect(plugin.refreshForTranscripts("cloud")).resolves.toEqual({
++      complete: false,
++      warnings: [expect.stringContaining("Kept the existing vault copy")],
++    });
++    expect(vault.writeBinary).not.toHaveBeenCalled();
++    expect(writes.get(vaultPath)).toEqual(edited);
++    expectNoWritebackOrInteraction();
++  });
++
++  it("keeps a managed vault notebook missing from the selected Cloud source", async () => {
++    const { plugin, cloud, writes, vault, expectNoWritebackOrInteraction } =
++      harness();
++    const manifest = emptyManifest();
++    manifest.files[cloudFile.id] = {
++      remoteId: cloudFile.id,
++      directoryId: cloudFile.directoryId,
++      fileName: cloudFile.fileName,
++      remotePath: "/Note/Daily.note",
++      vaultPath,
++      md5: checksum,
++      updateTime: cloudFile.updateTime,
++      syncedAt: "2026-12-01T00:00:00Z",
++    };
++    vault.readText.mockResolvedValueOnce(JSON.stringify(manifest));
++    writes.set(vaultPath, data);
++    cloud.listDirectory.mockResolvedValueOnce([]);
++    await expect(plugin.refreshForTranscripts("cloud")).resolves.toEqual({
++      complete: false,
++      warnings: [expect.stringContaining("missing from the selected source")],
++    });
++    expect(writes.get(vaultPath)).toEqual(data);
++    expectNoWritebackOrInteraction();
++  });
++
++  it("Wi-Fi downloads only via GET at the saved address without opening setup or running Watch", async () => {
++    const { plugin, writes, cloud, expectNoWritebackOrInteraction } = harness();
++    wifiInventory();
++    requestUrl.mockResolvedValueOnce({ status: 200, arrayBuffer: data.buffer });
++    await expect(plugin.refreshForTranscripts("wifi")).resolves.toMatchObject({
++      complete: true,
++    });
++    expect(writes.get(vaultPath)).toEqual(data);
++    expect(requestUrl.mock.calls).toEqual(
++      ["/", "/Note", "/Note/Daily.note"].map((path) => [
++        {
++          url: `http://192.168.0.20:8089${path}`,
++          method: "GET",
++          throw: false,
++        },
++      ]),
++    );
++    expect(cloud.listDirectory).not.toHaveBeenCalled();
++    expectNoWritebackOrInteraction();
++  });
++
++  it("requires ordinary sync to replace a previously mirrored Wi-Fi notebook", async () => {
++    const { plugin, writes, vault, expectNoWritebackOrInteraction } = harness();
++    wifiInventory();
++    requestUrl.mockResolvedValueOnce({ status: 200, arrayBuffer: data.buffer });
++    await expect(plugin.refreshForTranscripts("wifi")).resolves.toMatchObject({
++      complete: true,
++    });
++    wifiInventory();
++    requestUrl.mockResolvedValueOnce({
++      status: 200,
++      arrayBuffer: new Uint8Array([99]).buffer,
++    });
++
++    await expect(plugin.refreshForTranscripts("wifi")).resolves.toEqual({
++      complete: false,
++      warnings: [expect.stringContaining("Sync this notebook")],
++    });
++    expect(vault.writeBinary).not.toHaveBeenCalled();
++    expect(writes.get(vaultPath)).toEqual(data);
++    expectNoWritebackOrInteraction();
++  });
++
++  it("blocks Wi-Fi setup, offline and mid-download disconnects without opening UI", async () => {
++    const { plugin, instanceState, expectNoWritebackOrInteraction } = harness();
++    instanceState.deviceAddress = "";
++    await expect(plugin.refreshForTranscripts("wifi")).rejects.toThrow(
++      "Connect to your Supernote",
++    );
++    expect(requestUrl).not.toHaveBeenCalled();
++
++    instanceState.deviceAddress = "http://192.168.0.20:8089";
++    requestUrl.mockRejectedValueOnce(new Error("connection refused"));
++    await expect(plugin.refreshForTranscripts("wifi")).rejects.toThrow(
++      "saved Supernote address is unavailable",
++    );
++    wifiInventory();
++    requestUrl
++      .mockRejectedValueOnce(new Error("download interrupted"))
++      .mockRejectedValueOnce(new Error("connection refused"));
++    await expect(plugin.refreshForTranscripts("wifi")).resolves.toMatchObject({
++      complete: false,
++      warnings: [
++        expect.stringContaining("download interrupted"),
++        expect.stringContaining("Leave Browse & Access open"),
++      ],
++    });
++    expect(plugin.isSyncRunning).toBe(false);
++    expectNoWritebackOrInteraction();
++  });
++});

@@ -5179,7 +5179,7 @@ test("digest workflow runtime: legacy defaults migrate and one schedule is share
 test("digest workflow runtime: scheduled refresh respects manual-only sources and no-op polls preserve cost totals",async()=>{
   const f=fixture(1);f.plugin.initializing=false;f.plugin.config.rules[0].autoRecognize=false;
   f.plugin.config.digestWorkflow={...f.plugin.digestWorkflowSettings,mode:"excerpts",refresh:"local",folder:"Digests",schedule:{enabled:true,hour:19,minute:0,weekdays:[0,1,2,3,4,5,6],missed:"run"}};
-  let time=new Date(2026,11,1,18);f.plugin.digestEngine.ports.now=()=>time;
+  let time=new Date(2026,11,1,18);f.plugin.digestClock=()=>time;
   await f.plugin.checkDigestWorkflow();assert.equal(f.calls.length,0);assert.equal(f.plugin.digestWorkflowStatus.runs.length,0);
   time=new Date(2026,11,1,19,1);await f.plugin.checkDigestWorkflow();
   const run=f.plugin.digestWorkflowStatus.runs[0];assert.equal(run.stage,"empty");
@@ -5222,7 +5222,7 @@ test("digest workflow runtime: scheduled AI with refresh off enters the active w
   const f=fixture(1);await f.plugin.update();f.plugin.initializing=false;
   const today=new Date();let clock=new Date(today.getFullYear(),today.getMonth(),today.getDate(),18);
   f.plugin.config.digestWorkflow={...f.plugin.digestWorkflowSettings,mode:"ai",refresh:"none",folder:"Digests",schedule:{enabled:true,hour:19,minute:0,weekdays:[0,1,2,3,4,5,6],missed:"run"}};
-  f.plugin.digestEngine.ports.now=()=>clock;
+  f.plugin.digestClock=()=>clock;
   let digestCalls=0;globalThis.__response=async()=>{assert.equal(f.plugin.digestWorkflowStatus.running,true);digestCalls++;return {status:200,json:{status:"completed",usage:{input_tokens:20,output_tokens:10},output:[{type:"message",content:[{type:"output_text",text:"Scheduled summary"}]}]}};};
   await f.plugin.checkDigestWorkflow();assert.equal(digestCalls,0);
   clock=new Date(today.getFullYear(),today.getMonth(),today.getDate(),23,59,59);
@@ -5259,5 +5259,18 @@ test("digest workflow runtime: idle schedule checks do not reset the last spendi
   const f=fixture(1);await f.plugin.update();f.plugin.initializing=false;
   const before=structuredClone(f.plugin.costs.run);
   f.plugin.config.digestWorkflow={...f.plugin.digestWorkflowSettings,refresh:"none",schedule:{...f.plugin.digestWorkflowSettings.schedule,enabled:false}};
+  let reads=0;const load=f.plugin.digestStateFile.load.bind(f.plugin.digestStateFile);
+  f.plugin.digestStateFile.load=async()=>{reads++;return load();};
   await f.plugin.checkDigestWorkflow();assert.deepEqual(f.plugin.costs.run,before);
+  const first=reads;await f.plugin.checkDigestWorkflow();
+  assert.equal(reads,first,"idle polling should not repeatedly load full frozen transcript history");
+});
+
+test("digest workflow runtime: migrated legacy issues remain visible after restart",()=>{
+  const f=fixture(1);f.plugin.config.digestWorkflow={...f.plugin.digestWorkflowSettings,mode:"excerpts",refresh:"none"};
+  localStorage.setItem(`${f.plugin.devicePrefix}:daily-digest-v1`,JSON.stringify({version:1,enabledAt:"2026-11-01T01:00:00Z",processedThrough:"2026-11-29",
+    issue:{kind:"conflict",date:"2026-11-30",path:"Digests/2026-11-30.md",message:"A different note occupies the previous digest path."}}));
+  assert.match(f.plugin.dailyDigestStatus.issue,/previous digest path/);
+  assert.match(f.plugin.digestWorkflowStatus.issue,/previous digest path/);
+  assert.equal(f.calls.length,0);
 });

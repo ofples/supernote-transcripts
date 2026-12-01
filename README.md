@@ -28,6 +28,8 @@ The plugin is independent of optional page viewers and themes. Page links can be
 
 Version 0.18.0 adds Markdown prompt files and diagram workflows, desktop PDF and image sources, and optional local daily digests. See [Markdown prompts and diagrams](docs/markdown-prompts-and-diagrams.md) and [Desktop documents and daily digests](docs/user-guide.md#desktop-documents-and-daily-digests) for setup and limits.
 
+The unreleased Digests workflow adds manual AI summaries or local excerpts, Markdown digest prompts, source and period selection, shared Automation scheduling, and durable recovery. Scheduled work runs while Obsidian is active. Optional Cloud/Wi-Fi refresh uses a dedicated safe companion API; see the [adapter candidate and limits](integrations/supernote-cloud-sync/README.md).
+
 Most users can install the prerelease ZIP using the [installation guide](docs/installation.md). To build the plugin yourself, use Node.js 22 and npm, matching the project’s CI build environment. From this directory, run:
 
 ```sh

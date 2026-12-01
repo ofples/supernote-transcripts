@@ -22,9 +22,12 @@ export async function refreshDigestSources(transport: "cloud"|"wifi", bridge?: D
   if (bridge.isSyncRunning) throw Error("A source sync is already running. Wait for it to finish, then retry the digest.");
   if (typeof bridge.refreshForTranscripts==="function") {
     const result = await bridge.refreshForTranscripts(transport);
-    if (result?.complete!==true) throw Error("Source refresh did not complete. The digest was not generated from stale notes.");
-    if(result.warnings!==undefined&&(!Array.isArray(result.warnings)||result.warnings.length>100||result.warnings.some(warning=>typeof warning!=="string"||warning.length>1000)))
+    if(result?.warnings!==undefined&&(!Array.isArray(result.warnings)||result.warnings.length>100||result.warnings.some(warning=>typeof warning!=="string"||warning.length>1000)))
       throw Error("The source refresh returned invalid issue details. Review its activity before retrying.");
+    if (result?.complete!==true) {
+      const details=result?.warnings?.slice(0,3).join(" ").slice(0,650);
+      throw Error(`Source refresh did not complete. The digest was not generated from stale notes.${details?` ${details}`:" Review Cloud Sync activity before retrying."}`);
+    }
     return result.warnings ?? [];
   }
   if (transport === "wifi") throw Error("Unattended Wi-Fi refresh is unavailable in this Cloud Sync version. Choose local notes or update Cloud Sync.");

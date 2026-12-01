@@ -52,6 +52,8 @@ test("Cloud refresh is awaited and incomplete outcomes are disclosed",async()=>{
   bridge.refreshForTranscripts=async()=>({complete:true,warnings:["One source needs attention"]});
   assert.match((await refreshDigestSources("cloud",bridge))[0],/needs attention/);
   bridge.refreshForTranscripts=async()=>({complete:false});await assert.rejects(refreshDigestSources("cloud",bridge),/did not complete/);
+  bridge.refreshForTranscripts=async()=>({complete:false,warnings:["Journal changed remotely; sync it before retrying."]});
+  await assert.rejects(refreshDigestSources("cloud",bridge),/Journal changed remotely/);
   await assert.rejects(refreshDigestSources("cloud",{...bridge,isSyncRunning:true}),/already running/);
   let fullSync=false;await assert.rejects(refreshDigestSources("cloud",{syncMirroredNotebooks:async()=>{fullSync=true;return true;}}),/no download-only/);
   assert.equal(fullSync,false,"digest source refresh must never upload or delete paired files via full sync");
