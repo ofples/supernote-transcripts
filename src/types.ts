@@ -1,4 +1,8 @@
 export type AutomaticCheckMode = "new" | "recent" | "all";
+/** UI activity never carries full frozen note bodies or provider responses. */
+export type DigestWorkflowRunSummary = Omit<import("./digest-workflow").DigestWorkflowRun,"input"|"generated"> & {
+  sourceCount: number; hasGenerated: boolean; warnings: string[];
+};
 export interface NotebookCheckOptions {
   mode: AutomaticCheckMode;
   recentPages: number;
@@ -54,7 +58,7 @@ export interface FolderRule {
 export interface ConfigV1 {
   version: 1;
   promptFolder?: string;
-  promptFiles?: Partial<Record<import("./prompt-files").PromptFileScope, import("./prompt-files").PromptFileRef>>;
+  promptFiles?: Partial<Record<import("./prompt-files").PromptFileKind, import("./prompt-files").PromptFileRef>>;
   diagrams?: DiagramSettings;
   diagramImage?: DiagramImageSettings;
   diagramAttachmentsFolder?: string;
@@ -62,6 +66,8 @@ export interface ConfigV1 {
   defaultOutput?: string;
   /** Local schedule for a Markdown digest of changed transcripts. */
   dailyDigest?: import("./daily-digest").DailyDigestSettings;
+  /** Device-local manual digest defaults and refresh/transcribe/digest schedule. */
+  digestWorkflow?: import("./digest-workflow").DigestWorkflowSettings;
   /** Shared vault-relative support-data folder; ordinary Markdown locator carries changes. */
   supportFolder?: string;
   /** Last storage-layout revision accepted on this device. */
@@ -83,7 +89,7 @@ export interface ConfigV1 {
     profile: Pick<Profile, "model" | "endpoint" | "prompt" | "glossaries" | "quality" | "preserveFormatting" | "formattingGuide">;
     cleanupPrompt?: string;
     showPageHeadings: boolean;
-    promptFiles?: Partial<Record<import("./prompt-files").PromptFileScope,import("./prompt-files").PromptFileRef>>;
+    promptFiles?: Partial<Record<import("./prompt-files").PromptFileKind,import("./prompt-files").PromptFileRef>>;
     diagrams?: DiagramSettings;
   };
   sharedPreferencesRevision?: string;
@@ -430,6 +436,15 @@ export interface Controller {
   readonly dailyDigestSettings?: import("./daily-digest").DailyDigestSettings;
   readonly dailyDigestStatus?: { running: boolean; message: string; issue?: string };
   retryDailyDigest?(): Promise<void>;
+  readonly digestWorkflowSettings?: import("./digest-workflow").DigestWorkflowSettings;
+  readonly digestRefreshOptions?: {value: "none"|"local"|"cloud"|"wifi"; label: string; available: boolean; reason?: string}[];
+  readonly digestWorkflowStatus?: {
+    running: boolean; stage: string; issue?: string; nextRun?: string;
+    runs: DigestWorkflowRunSummary[];
+  };
+  saveDigestWorkflowSettings?(settings: import("./digest-workflow").DigestWorkflowSettings): Promise<void>;
+  generateDigest?(options?: Partial<import("./digest-workflow").DigestWorkflowSettings>): Promise<unknown>;
+  retryDigestRun?(id: string, options?: {copy?: boolean; allowRequest?: boolean}): Promise<unknown>;
   readonly promptLibrary?: PromptLibraryControls;
   readonly promptFiles?: import("./prompt-files").PromptFilesPort;
   readonly diagramImageSettings?: DiagramImageSettings;

@@ -36,6 +36,8 @@ export interface DailyDigestRunOptions {
   listSnapshots(day: string, limit: number): Promise<DailyDigestSnapshot[]>;
   notes: DailyDigestNotes;
   maxCatchUpDays?: number;
+  /** Migration recovery must not start a second legacy schedule. */
+  pendingOnly?: boolean;
 }
 export interface DailyDigestOutcome { date: string; status: "created" | "reconciled" | "empty" | "pending" | "conflict" | "failed"; path?: string; message?: string }
 export interface DailyDigestRunResult { state: DailyDigestState; outcomes: DailyDigestOutcome[]; nextAction?: string }
@@ -195,6 +197,8 @@ async function run(args: DailyDigestRunOptions, explicitRetry: boolean): Promise
   const saved = validateState(await args.stateStore.load());
   const state = args.settings.enabled && saved.enabled === false ? await enableDailyDigest(args) : saved;
   const outcomes: DailyDigestOutcome[] = [];
+  const recoveryDay=args.pendingOnly?(state.pending?.date??state.issue?.date):undefined;
+  if(args.pendingOnly&&!recoveryDay)return {state,outcomes};
   if (!args.settings.enabled) {
     const today = args.calendar.localDay(args.now);
     if (!validDay(today)) throw new Error("Digest calendar returned an invalid local date.");
@@ -208,16 +212,19 @@ async function run(args: DailyDigestRunOptions, explicitRetry: boolean): Promise
     return { state, outcomes, nextAction: state.issue ? "Resolve the issue and use Retry Daily Digest." : undefined };
   }
   if (explicitRetry && state.issue && !state.pending) delete state.issue;
-  if (state.pending) await publishPending(args, state, outcomes, explicitRetry);
+  if (state.pending) {
+    await publishPending(args, state, outcomes, explicitRetry);
+    if(args.pendingOnly)return {state,outcomes,nextAction:state.issue?"Resolve the previous digest issue and retry.":undefined};
+  }
   if (state.pending || state.issue) return { state, outcomes, nextAction: state.issue ? "Resolve the issue and use Retry Daily Digest." : "Retry the pending Daily Digest." };
   if (!args.settings.enabled) return { state, outcomes };
   const today = args.calendar.localDay(args.now), hour = args.calendar.localHour(args.now);
   if (!validDay(today) || !Number.isInteger(hour) || hour < 0 || hour > 23) throw new Error("Digest calendar returned invalid local time.");
   if (hour < args.settings.hour && !explicitRetry) return { state, outcomes };
-  const dueThrough = dayShift(today, -1);
-  const maxDays = Math.max(1, Math.min(7, Math.floor(args.maxCatchUpDays ?? 3)));
+  const dueThrough = recoveryDay??dayShift(today, -1);
+  const maxDays = args.pendingOnly?1:Math.max(1, Math.min(7, Math.floor(args.maxCatchUpDays ?? 3)));
   for (let i = 0; i < maxDays; i++) {
-    const day = dayShift(state.processedThrough, 1);
+    const day = recoveryDay??dayShift(state.processedThrough, 1);
     if (day > dueThrough) break;
     let snapshots: DailyDigestSnapshot[];
     try { snapshots = await args.listSnapshots(day, DAILY_DIGEST_MAX_SOURCES); }

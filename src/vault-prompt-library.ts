@@ -1,5 +1,5 @@
 import type { App } from "obsidian";
-import { PromptFiles, type PromptFileEntry, type PromptFilesPort, type PromptFileRef, type PromptFileScope } from "./prompt-files";
+import { PromptFiles, type PromptFileEntry, type PromptFilesPort, type PromptFileRef, type PromptFileKind } from "./prompt-files";
 import type { ConfigV1 } from "./types";
 import { validPromptBindings, validPromptFileRef, ordinaryVaultPath } from "./prompt-diagram-contracts.mjs";
 
@@ -50,7 +50,7 @@ export class VaultPromptLibrary implements PromptFilesPort {
     })().catch(error=>{this.migration=undefined;throw error;});
     return this.migration;
   }
-  async resolve(ref: PromptFileRef, scope: PromptFileScope): Promise<PromptFileEntry> {
+  async resolve(ref: PromptFileRef, scope: PromptFileKind): Promise<PromptFileEntry> {
     if (!validPromptFileRef(ref)) throw Error("Choose a Markdown prompt note.");
     return this.backend().resolve(ref,scope);
   }
@@ -61,11 +61,12 @@ export class VaultPromptLibrary implements PromptFilesPort {
       allFiles:(this.app.vault.getMarkdownFiles?.()??[]).map(file=>({path:file.path,name:file.basename})),
       defaults:{...this.config().promptFiles}};
   }
-  async create(scope: PromptFileScope, name=`New ${scope} prompt`) {
+  async create(scope: PromptFileKind, name=`New ${scope} prompt`) {
     await this.migrate();
     const templates={recognition:"Preserve the writer’s wording and meaningful structure. Mark unreadable words with [...].",
       cleanup:"Correct recognition mistakes using the transcript context while preserving wording, meaning and uncertainty.",
-      diagram:"Refine this diagram for readability. Preserve its labels, connections, directions and meaning. Add no new facts."};
+      diagram:"Refine this diagram for readability. Preserve its labels, connections, directions and meaning. Add no new facts.",
+      digest:"Create a concise Daily Digest using only the supplied transcript excerpts and metadata. Summarize what changed while preserving important distinctions, quotations, questions, and uncertainty. Do not add facts, interpretations, dates, or causes that the supplied material does not state. Keep each source link supplied by the app with its relevant summary; do not create or alter links or guess source paths. If the excerpts are unclear or incomplete, state that instead of filling the gaps."};
     const backend=this.backend(), entries=await backend.index();
     const base=name;let suffix=2;
     while(entries.some(entry=>entry.name.toLocaleLowerCase()===name.toLocaleLowerCase())||
@@ -73,15 +74,23 @@ export class VaultPromptLibrary implements PromptFilesPort {
     const created=await backend.create({name,kind:scope,text:templates[scope]});
     return {path:created.path,...(created.id?{id:created.id}:{})};
   }
-  async choose(scope: PromptFileScope, path: string, ruleId?: string) {
+  async choose(scope: PromptFileKind, path: string, ruleId?: string) {
     const resolved=await this.resolve({path},scope);
     const config=this.config();
-    const target=ruleId ? config.rules.find(rule=>rule.id===ruleId) : config;
-    if (!target) throw Error("The source was removed. Reopen its settings.");
-    const before=target.promptFiles;
-    target.promptFiles={...before,[scope]:{path:resolved.path,...(resolved.id?{id:resolved.id}:{})}};
+    if (ruleId) {
+      if (scope === "digest") throw Error("Digest prompts are global. Choose the default in the Digest prompt settings.");
+      const target=config.rules.find(rule=>rule.id===ruleId);
+      if (!target) throw Error("The source was removed. Reopen its settings.");
+      const before=target.promptFiles;
+      target.promptFiles={...before,[scope]:{path:resolved.path,...(resolved.id?{id:resolved.id}:{})}};
+      try { await this.save(); }
+      catch(error) {target.promptFiles=before;throw error;}
+      return;
+    }
+    const before=config.promptFiles;
+    config.promptFiles={...before,[scope]:{path:resolved.path,...(resolved.id?{id:resolved.id}:{})}};
     try { await this.save(); }
-    catch(error) {target.promptFiles=before;throw error;}
+    catch(error) {config.promptFiles=before;throw error;}
   }
   async open(path: string) {
     if (!validPromptFileRef({path}) || !await this.app.vault.adapter.exists(path)) throw Error("This prompt note is unavailable.");
@@ -89,19 +98,23 @@ export class VaultPromptLibrary implements PromptFilesPort {
   }
   private remap(from: string,to: string) {
     const replace=(path:string)=>path===from||path.startsWith(from+"/") ? to+path.slice(from.length) : path;
-    for (const target of [this.config(),...this.config().rules]) {
-      if (!target.promptFiles) continue;
-      for(const scope of ["recognition","cleanup","diagram"] as const) {
-        const ref=target.promptFiles[scope];
-        if (ref) target.promptFiles[scope]={...ref,path:replace(ref.path)};
-      }
+    const config=this.config();
+    for(const scope of ["recognition","cleanup","diagram","digest"] as const) {
+      const ref=config.promptFiles?.[scope];
+      if(ref)config.promptFiles![scope]={...ref,path:replace(ref.path)};
+    }
+    const workflowPrompt=config.digestWorkflow?.promptFile;
+    if(workflowPrompt)config.digestWorkflow!.promptFile={...workflowPrompt,path:replace(workflowPrompt.path)};
+    for(const rule of config.rules)for(const scope of ["recognition","cleanup","diagram"] as const) {
+      const ref=rule.promptFiles?.[scope];
+      if(ref)rule.promptFiles![scope]={...ref,path:replace(ref.path)};
     }
     this.folder=replace(this.folder);
     if (this.config().promptFolder) this.config().promptFolder=replace(this.config().promptFolder!);
   }
   async handleRename(from: string,to: string) {
     if (this.moving) return;
-    const before=JSON.stringify([this.folder,this.config().promptFiles,this.config().rules.map(r=>r.promptFiles)]);
+    const before=JSON.stringify([this.folder,this.config().promptFiles,this.config().digestWorkflow,this.config().rules.map(r=>r.promptFiles)]);
     this.remap(from,to);
     if (before!==JSON.stringify([this.folder,this.config().promptFiles,this.config().rules.map(r=>r.promptFiles)])) await this.save();
   }
@@ -114,7 +127,7 @@ export class VaultPromptLibrary implements PromptFilesPort {
     if (this.moving) throw Error("Wait for the current prompt folder move to finish.");
     const original=this.folder;
     if (folder.startsWith(original+"/")||original.startsWith(folder+"/")) throw Error("Choose a prompt folder outside the current library.");
-    const before={folder:original,defaults:structuredClone(this.config().promptFiles),
+    const before={folder:original,defaults:structuredClone(this.config().promptFiles),digestWorkflow:structuredClone(this.config().digestWorkflow),
       sources:this.config().rules.map(r=>({id:r.id,refs:structuredClone(r.promptFiles)}))};
     this.moving=true;
     let moved=false;
@@ -142,7 +155,7 @@ export class VaultPromptLibrary implements PromptFilesPort {
         }
       }else{await this.app.fileManager.renameFile(source,folder);moved=true;}
       this.remap(original,folder);this.config().promptFolder=folder;
-      if (this.config().promptFiles&&!validPromptBindings(this.config().promptFiles))throw Error("A prompt binding was damaged during the folder move.");
+      if (this.config().promptFiles&&!validPromptBindings(this.config().promptFiles,true))throw Error("A prompt binding was damaged during the folder move.");
       await this.save();
       this.migration=undefined;
       if(existingTarget)try{await this.app.vault.adapter.rmdir(original,false);}catch{/* Preserve a folder if new files arrived or empty removal is unavailable. */}
@@ -153,6 +166,7 @@ export class VaultPromptLibrary implements PromptFilesPort {
         if(current&&!await this.app.vault.adapter.exists(move.from))await this.app.fileManager.renameFile(current,move.from);
       }
       this.folder=original;this.config().promptFolder=before.folder;this.config().promptFiles=before.defaults;
+      this.config().digestWorkflow=before.digestWorkflow;
       for(const rule of this.config().rules){const previous=before.sources.find(r=>r.id===rule.id);if(previous)rule.promptFiles=previous.refs;}
       throw error;
     } finally {this.moving=false;this.migration=undefined;}

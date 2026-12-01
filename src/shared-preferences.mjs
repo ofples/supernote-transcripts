@@ -21,7 +21,7 @@ export function portablePreferences(value) {
   if (!value || typeof value !== "object" || !value.profile || typeof value.showPageHeadings !== "boolean")
     throw Error("Invalid shared preference record.");
   const p = value.profile;
-  if (value.promptFiles !== undefined && !validPromptBindings(value.promptFiles)) throw Error("Invalid shared prompt file bindings.");
+  if (value.promptFiles !== undefined && !validPromptBindings(value.promptFiles, true)) throw Error("Invalid shared prompt file bindings.");
   if (value.diagrams !== undefined && !validDiagramSettings(value.diagrams)) throw Error("Invalid shared diagram settings.");
   if (!text(p.model, 300) || !text(p.prompt, 100_000) || !Array.isArray(p.glossaries) || p.glossaries.length > 100)
     throw Error("Invalid shared default transcription profile.");

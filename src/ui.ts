@@ -6,7 +6,7 @@ import {
   PluginSettingTab,
   setIcon,
 } from "obsidian";
-import type { Controller, FolderRule, Profile, QueueEstimate, Store, TranscriptionOptions } from "./types";
+import type { Controller, DigestWorkflowRunSummary, FolderRule, Profile, QueueEstimate, Store, TranscriptionOptions } from "./types";
 import {
   browserBreadcrumbs,
   browserEntryType,
@@ -19,6 +19,8 @@ import {
 } from "./browser.mjs";
 import { availableModalHeight } from "./viewport.mjs";
 import { DEFAULT_CLEANUP_PROMPT } from "./cleanup.mjs";
+import { defaultDigestWorkflowSettings, normalizeDigestWorkflowSettings, validateDigestWorkflowSettings } from "./digest-workflow";
+import type { DigestWorkflowSettings } from "./digest-workflow";
 import { DEFAULT_FORMATTING_GUIDE } from "./prompts.mjs";
 import { mergeProfileDrafts } from "./profile-draft.mjs";
 import {
@@ -48,7 +50,7 @@ import {
 } from "./reconcile.mjs";
 import { isDataPath, TRANSCRIPTS_ROOT } from "./storage-paths";
 import { PromptLibraryView } from "./prompt-library-ui";
-import type { PromptFileRef, PromptFileScope } from "./prompt-files";
+import type { PromptFileKind, PromptFileRef } from "./prompt-files";
 import { renderPromptFileSelect, renderRunOptions } from "./run-options-ui";
 import { isManagedTranscript } from "./page-navigation";
 import { installActivityPanel } from "./activity-panel";
@@ -208,7 +210,8 @@ export function installUI(plugin: Plugin, c: Controller) {
   plugin.register(() => active?.dispose());
   installActivityPanel(plugin, c,
     issue => openMirrors().openActivityIssue(issue.source, issue.ruleId, issue.pageId, issue.nextAction),
-    () => openMirrors().openQueue());
+    () => openMirrors().openQueue(),
+    () => openMirrors().openDigests());
   const openSourcePicker = () => openMirrors().openSourcePicker();
   const openTranscribePicker = () => {
     if (c.transcribeSelection && (c.platform === "desktop" || c.aiEnabled))
@@ -300,7 +303,13 @@ export function installUI(plugin: Plugin, c: Controller) {
     name: "Retry failed mirrors",
     callback: () => safe(c.retry()),
   });
+  plugin.addCommand({
+    id: "open-digests",
+    name: "Open Digests",
+    callback: () => openMirrors().openDigests(),
+  });
   plugin.addRibbonIcon("scan-text", "Supernote Transcripts", open);
+  return { openDigests: () => openMirrors().openDigests() };
 }
 
 class SettingsTab extends PluginSettingTab {
@@ -339,6 +348,7 @@ class SettingsTab extends PluginSettingTab {
 type Screen =
   | "home"
   | "queue"
+  | "digests"
   | "force-update"
   | "notebook-selection"
   | "settings"
@@ -414,7 +424,16 @@ class MirrorsModal extends Modal {
   private costDraft?: CostSettings;
   private costReturnScreen: "home" | "queue" | "settings" = "home";
   private outputPickerPath = "";
-  private folderPickerPurpose: "output" | "support" | "default-output" | "daily-digest" | "prompts" = "output";
+  private folderPickerPurpose: "output" | "support" | "default-output" | "digest-workflow" | "prompts" = "output";
+  private outputFolderReturnScreen: "settings" | "digests" = "settings";
+  private promptLibraryReturnScreen: "settings" | "digests" = "settings";
+  private digestWorkflowDraft?: DigestWorkflowSettings;
+  private digestSelectionIds: string[] = [];
+  private digestManualBusy = false;
+  private digestSettingsBusy = false;
+  private digestLive?: HTMLElement;
+  private digestHistory?: HTMLElement;
+  private digestHistoryError = "";
   private outputFolderSearch = "";
   private outputFolderName = "";
   private editorRule?: FolderRule;
@@ -440,7 +459,7 @@ class MirrorsModal extends Modal {
     showPageHeadings: boolean;
     cleanupPrompt: string;
     promptFolder: string;
-    promptFiles: Partial<Record<PromptFileScope, PromptFileRef>>;
+    promptFiles: Partial<Record<PromptFileKind, PromptFileRef>>;
     diagramMode: "off" | "extract" | "generate";
     diagramPreferGenerated: boolean;
     diagramImage: { endpoint: string; model: string; dailyLimit: number };
@@ -451,7 +470,7 @@ class MirrorsModal extends Modal {
     pairingCode: string;
     supportFolder: string;
     defaultOutput: string;
-    dailyDigest: { enabled: boolean; folder: string; hour: number };
+    digestWorkflow: DigestWorkflowSettings;
     hideSupportFolderInExplorer: boolean;
     excludeSupportFilesFromSearch: boolean;
   };
@@ -582,6 +601,33 @@ class MirrorsModal extends Modal {
   }
   openQueue() {
     this.screen = "queue";
+    this.render();
+  }
+  openDigests() {
+    if (!this.digestWorkflowDraft) {
+      this.digestWorkflowDraft = this.readDigestWorkflowSettings();
+      this.digestSelectionIds = this.digestWorkflowDraft.ruleIds.length
+        ? [...this.digestWorkflowDraft.ruleIds]
+        : this.c.config.rules.filter((rule) => rule.enabled).map((rule) => rule.id);
+    }
+    this.screen = "digests";
+    this.render();
+  }
+  private readDigestWorkflowSettings() {
+    return normalizeDigestWorkflowSettings(this.c.digestWorkflowSettings ?? defaultDigestWorkflowSettings());
+  }
+  private openPromptLibrary(returnScreen: "settings" | "digests") {
+    this.promptLibraryReturnScreen = returnScreen;
+    this.screen = "prompts";
+    this.render();
+  }
+  private chooseDigestFolder(returnScreen: "settings" | "digests", folder: string) {
+    this.outputFolderReturnScreen = returnScreen;
+    this.folderPickerPurpose = "digest-workflow";
+    this.outputPickerPath = folder;
+    this.outputFolderSearch = "";
+    this.browserError = "";
+    this.screen = "output-folders";
     this.render();
   }
   openSourcePicker(purpose: "add" | "transcribe" = "add") {
@@ -792,10 +838,12 @@ class MirrorsModal extends Modal {
       this.costDraft = JSON.parse(JSON.stringify(this.c.costs.settings));
       this.screen = this.costReturnScreen;
     } else if (this.screen === "output-folders") {
-      this.screen = this.folderPickerPurpose === "output" ? "editor" : "settings";
+      this.screen = this.folderPickerPurpose === "output" ? "editor"
+        : this.folderPickerPurpose === "digest-workflow" ? this.outputFolderReturnScreen : "settings";
       if (this.folderPickerPurpose === "support") this.settingsTab = "storage";
       else if (this.folderPickerPurpose === "default-output") this.settingsTab = "connection";
-      else if (this.folderPickerPurpose === "daily-digest" || this.folderPickerPurpose === "prompts") this.settingsTab = "storage";
+      else if (this.folderPickerPurpose === "prompts") this.settingsTab = "storage";
+      else if (this.folderPickerPurpose === "digest-workflow" && this.outputFolderReturnScreen === "settings") this.settingsTab = "updates";
     } else if (this.screen === "output-folder-create") {
       this.outputFolderName = "";
       this.screen = "output-folders";
@@ -819,8 +867,8 @@ class MirrorsModal extends Modal {
     else if (this.screen === "cleanup" || this.screen === "reprocess") this.screen = this.actionReturnScreen;
     else if (this.screen === "storage") this.screen = "settings";
     else if (this.screen === "prompts") {
-      this.screen = "settings";
-      this.refreshSettingsPromptDefaults();
+      this.screen = this.promptLibraryReturnScreen;
+      if (this.screen === "settings") this.refreshSettingsPromptDefaults();
     }
     else if (this.screen === "detail") this.screen = this.detailReturnScreen;
     else if (this.screen === "settings") {
@@ -844,14 +892,9 @@ class MirrorsModal extends Modal {
       hideInExplorer: true,
       excludeFromSearch: true,
     };
-    const storageConfig = this.c.config as typeof this.c.config & { supportFolder?: string; defaultOutput?: string; promptFolder?: string; promptFiles?: Partial<Record<PromptFileScope, PromptFileRef>>; diagrams?: { mode?: "off" | "extract" | "generate"; prompt?: PromptFileRef; preferGenerated?: boolean } };
+    const storageConfig = this.c.config as typeof this.c.config & { supportFolder?: string; defaultOutput?: string; promptFolder?: string; promptFiles?: Partial<Record<PromptFileKind, PromptFileRef>>; diagrams?: { mode?: "off" | "extract" | "generate"; prompt?: PromptFileRef; preferGenerated?: boolean } };
     const diagramSettings = (this.c as Controller & { diagramImageSettings?: { endpoint: string; model: string; dailyLimit: number }; diagramImageApiKey?: string }).diagramImageSettings;
     const globalDiagrams = (this.c.config as typeof this.c.config & { diagrams?: { mode?: "off" | "extract" | "generate"; prompt?: PromptFileRef; preferGenerated?: boolean } }).diagrams;
-    const dailyDigest = this.c.dailyDigestSettings ?? {
-      enabled: false,
-      folder: `${storageConfig.defaultOutput ?? TRANSCRIPTS_ROOT}/Daily Digests`,
-      hour: 7,
-    };
     const profilesSnapshot = this.c.config.profiles.map((p) => ({
       ...p,
       glossaries: [...p.glossaries],
@@ -888,7 +931,7 @@ class MirrorsModal extends Modal {
       pairingCode: "",
       supportFolder: storageConfig.supportFolder ?? "_supernote",
       defaultOutput: storageConfig.defaultOutput ?? TRANSCRIPTS_ROOT,
-      dailyDigest: { ...dailyDigest },
+      digestWorkflow: this.readDigestWorkflowSettings(),
       hideSupportFolderInExplorer: storagePreferences.hideInExplorer,
       excludeSupportFilesFromSearch: storagePreferences.excludeFromSearch,
     };
@@ -939,7 +982,7 @@ class MirrorsModal extends Modal {
       (this.screen === "browser" && this.browserRegistering);
     this.modalEl.classList.toggle("st-native-settings", this.nativeSettingsMounted);
     const inSettings = this.screen === "settings";
-    this.modalEl.classList.toggle("st-workflow-screen", !this.nativeSettingsMounted || !inSettings);
+    this.modalEl.classList.toggle("st-workflow-screen", !this.nativeSettingsMounted || !inSettings || this.screen === "digests");
     this.modalEl.classList.toggle("st-source-settings-screen", this.screen === "editor");
     this.modalEl.classList.toggle("st-settings-screen", inSettings);
     this.nativeSettingsToolbar && (this.nativeSettingsToolbar.hidden = !inSettings);
@@ -950,7 +993,7 @@ class MirrorsModal extends Modal {
     this.headAction.disabled = mutationBusy;
     const scopedPicker = this.screen === "browser" && this.browserFrom !== "edit";
     this.modalEl.classList.toggle("st-scoped-picker", scopedPicker);
-    this.headAction.hidden = this.nativeSettingsMounted || !["home", "queue", "settings"].includes(this.screen);
+    this.headAction.hidden = this.nativeSettingsMounted || !["home", "queue", "digests", "settings"].includes(this.screen);
     this.headAction.classList.toggle("is-active", inSettings);
     this.headAction.setAttribute("aria-pressed", String(inSettings));
     this.headAction.setAttribute("aria-label", inSettings ? "Close settings" : "Settings");
@@ -961,7 +1004,7 @@ class MirrorsModal extends Modal {
     const costHead =
       this.modalEl.querySelector<HTMLButtonElement>(".st-cost-head");
     if (costHead)
-      costHead.hidden = this.nativeSettingsMounted || !["home", "queue", "settings"].includes(this.screen);
+      costHead.hidden = this.nativeSettingsMounted || !["home", "queue", "digests", "settings"].includes(this.screen);
     if (costHead) costHead.disabled = mutationBusy;
     const closeButton = this.modalEl.querySelector<HTMLButtonElement>(".st-close");
     if (closeButton) {
@@ -970,7 +1013,7 @@ class MirrorsModal extends Modal {
     }
     this.modalEl.classList.toggle(
       "st-home",
-      ["home", "queue"].includes(this.screen),
+      ["home", "queue", "digests"].includes(this.screen),
     );
     setText(
       this.heading,
@@ -978,6 +1021,8 @@ class MirrorsModal extends Modal {
         ? "Sources"
         : this.screen === "settings"
           ? "Settings"
+          : this.screen === "digests"
+            ? "Digests"
           : this.screen === "prompts"
             ? "Prompt library"
           : this.screen === "queue"
@@ -1001,7 +1046,7 @@ class MirrorsModal extends Modal {
                     : this.screen === "costs"
                       ? "Costs"
                       : this.screen === "output-folders"
-                        ? this.folderPickerPurpose === "support" ? "Choose support folder" : this.folderPickerPurpose === "default-output" ? "Choose default transcript folder" : this.folderPickerPurpose === "daily-digest" ? "Choose daily digest folder" : this.folderPickerPurpose === "prompts" ? "Choose prompt library folder" : "Choose output folder"
+                        ? this.folderPickerPurpose === "support" ? "Choose support folder" : this.folderPickerPurpose === "default-output" ? "Choose default transcript folder" : this.folderPickerPurpose === "digest-workflow" ? "Choose digest folder" : this.folderPickerPurpose === "prompts" ? "Choose prompt library folder" : "Choose output folder"
                         : this.screen === "output-folder-create"
                           ? "Create output folder"
                         : this.screen === "exclude-confirm"
@@ -1019,10 +1064,13 @@ class MirrorsModal extends Modal {
     this.rows = undefined;
     this.detailLive = undefined;
     this.pageIssuesLive = undefined;
+    this.digestLive = undefined;
+    this.digestHistory = undefined;
     this.reconciliationSummary = undefined;
     this.costLive = undefined;
     this.updateButton = undefined;
     if (this.screen === "home") this.renderHome();
+    else if (this.screen === "digests") this.renderDigests();
     else if (this.screen === "queue") this.renderQueue();
     else if (this.screen === "force-update") this.renderForceUpdate();
     else if (this.screen === "cleanup") this.renderCleanupWorkflow();
@@ -1058,6 +1106,7 @@ class MirrorsModal extends Modal {
   private refreshLive() {
     if (this.screen === "home") this.refreshHome();
     else if (this.screen === "queue") this.refreshQueue();
+    else if (this.screen === "digests") this.refreshDigestsLive();
     else if (this.screen === "detail") {
       this.refreshDetail();
       const state = this.displayStore.notebooks[this.selectedSource];
@@ -1117,7 +1166,417 @@ class MirrorsModal extends Modal {
     );
     this.refreshHome();
   }
-  private renderDesktopTabs(active: "mirrors" | "sources" | "queue") {
+  private digestField(
+    parent: HTMLElement,
+    labelText: string,
+    value: string,
+    type: string,
+    change: (value: string) => void,
+    description?: string,
+    classes = "",
+  ) {
+    const field = el(parent, "div", undefined, `st-digest-field${classes ? ` ${classes}` : ""}`);
+    const id = `st-digest-${crypto.randomUUID()}`;
+    const label = el(field, "label", labelText, "st-digest-field-label");
+    const input = el(field, "input", undefined, "st-digest-input") as HTMLInputElement;
+    input.id = id;
+    input.type = type;
+    input.value = value;
+    label.htmlFor = id;
+    if (description) {
+      const note = el(field, "p", description, "st-caption st-digest-field-description");
+      note.id = `${id}-description`;
+      input.setAttribute("aria-describedby", note.id);
+    }
+    input.addEventListener("input", () => change(input.value));
+    return { field, input };
+  }
+  private digestSelect(
+    parent: HTMLElement,
+    labelText: string,
+    value: string,
+    options: readonly { value: string; label: string; disabled?: boolean; reason?: string }[],
+    change: (value: string) => void,
+    description?: string,
+  ) {
+    const { field, input } = this.digestField(parent, labelText, "", "text", () => {});
+    input.remove();
+    field.classList.add("st-digest-select-field");
+    const select = el(field, "select", undefined, "st-digest-input") as HTMLSelectElement;
+    const id = `st-digest-${crypto.randomUUID()}`;
+    const label = field.querySelector("label") as HTMLLabelElement;
+    label.htmlFor = id;
+    select.id = id;
+    select.setAttribute("aria-label", labelText);
+    for (const optionValue of options) {
+      const option = el(select, "option", optionValue.label) as HTMLOptionElement;
+      option.value = optionValue.value;
+      option.disabled = optionValue.disabled === true;
+      if (optionValue.reason) option.title = optionValue.reason;
+    }
+    select.value = value;
+    if (description) {
+      const note = el(field, "p", description, "st-caption st-digest-field-description");
+      note.id = `${id}-description`;
+      select.setAttribute("aria-describedby", note.id);
+    }
+    select.addEventListener("change", () => change(select.value));
+    return { field, select };
+  }
+  private renderDigestRefreshField(parent: HTMLElement, value: DigestWorkflowSettings["refresh"], change: (refresh: DigestWorkflowSettings["refresh"]) => void, label: string) {
+    const options = this.c.digestRefreshOptions ?? [
+      { value: "none" as const, label: "No refresh", available: true },
+      { value: "local" as const, label: "Refresh local files", available: true },
+      { value: "cloud" as const, label: "Refresh cloud files", available: false, reason: "Cloud refresh is unavailable in this runtime." },
+      { value: "wifi" as const, label: "Refresh over Wi-Fi", available: false, reason: "Wi-Fi refresh is unavailable in this runtime." },
+    ];
+    const field = this.digestSelect(parent, label, value, options.map((option) => ({
+      value: option.value,
+      label: option.label,
+      disabled: !option.available,
+      reason: option.reason,
+    })), (refresh) => change(refresh as DigestWorkflowSettings["refresh"]));
+    const reason = el(field.field, "p", undefined, "st-caption st-digest-refresh-reason");
+    reason.setAttribute("aria-live", "polite");
+    const updateReason = () => {
+      const selected = options.find((option) => option.value === field.select.value);
+      const message = selected && !selected.available ? selected.reason ?? `${selected.label} is unavailable.` : "";
+      setText(reason, message);
+      reason.hidden = !message;
+    };
+    field.select.addEventListener("change", updateReason);
+    updateReason();
+    return field;
+  }
+  private renderDigestPromptField(parent: HTMLElement, value: DigestWorkflowSettings["promptFile"], onChange: (value?: PromptFileRef) => void, returnScreen: "settings" | "digests") {
+    const field = el(parent, "div", undefined, "st-digest-field st-digest-prompt-field");
+    const selected = renderPromptFileSelect({
+      container: field,
+      scope: "digest" as PromptFileKind,
+      port: this.c.promptFiles,
+      value,
+      label: "Digest prompt note",
+      emptyLabel: (this.c.config as typeof this.c.config & { promptFiles?: Partial<Record<PromptFileKind, PromptFileRef>> }).promptFiles?.digest
+        ? "Use the default Digest prompt"
+        : "Use built-in Digest instructions",
+      onChange,
+    });
+    if (selected) selected.disabled = !this.c.promptFiles;
+    const actions = el(field, "div", undefined, "st-digest-prompt-actions");
+    const config = this.c.config as typeof this.c.config & { promptFiles?: Partial<Record<PromptFileKind, PromptFileRef>> };
+    const defaultPath = config.promptFiles?.digest?.path;
+    const promptAction = btn(actions, "", () => {
+      if (!this.c.promptFiles) return;
+      const path = selected?.value || defaultPath;
+      if (path) {
+        safe(this.c.promptFiles.open(path));
+        return;
+      }
+      promptAction.disabled = true;
+      setText(promptAction, "Creating…");
+      void this.c.promptFiles.create("digest").then(async (ref) => {
+        onChange(ref);
+        await this.c.promptFiles!.open(ref.path);
+        this.render();
+      }).catch((error) => new Notice(`Could not create Digest prompt: ${err(error)}`))
+        .finally(() => { if (promptAction.isConnected) { promptAction.disabled = false; updatePromptAction(); } });
+    }, "st-button st-text-button");
+    const updatePromptAction = () => {
+      const path = selected?.value || defaultPath;
+      setText(promptAction, path ? "Edit note" : "Create prompt");
+      promptAction.disabled = !this.c.promptFiles;
+    };
+    updatePromptAction();
+    selected?.addEventListener("change", updatePromptAction);
+    btn(actions, "Open prompt library", () => this.openPromptLibrary(returnScreen), "st-button st-text-button");
+    return selected;
+  }
+  private renderDigestConfiguration(parent: HTMLElement, settings: DigestWorkflowSettings, change: (next: DigestWorkflowSettings) => void, returnScreen: "settings" | "digests") {
+    const current = () => returnScreen === "settings"
+      ? this.settingsDraft?.digestWorkflow ?? settings
+      : this.digestWorkflowDraft ?? settings;
+    const update = (patch: Partial<DigestWorkflowSettings>) => change({ ...current(), ...patch });
+    let dateFields: HTMLElement;
+    this.digestSelect(parent, "Period", settings.period, [
+      { value: "today", label: "Today" },
+      { value: "yesterday", label: "Yesterday" },
+      { value: "since-last", label: "Since last digest" },
+      { value: "custom", label: "Custom dates" },
+    ], (period) => {
+      dateFields.hidden = period !== "custom";
+      update({ period: period as DigestWorkflowSettings["period"] });
+    });
+    dateFields = el(parent, "div", undefined, "st-digest-date-range");
+    dateFields.hidden = settings.period !== "custom";
+    this.digestField(dateFields, "From", settings.from ?? "", "date", (from) => update({ from }));
+    this.digestField(dateFields, "Through", settings.to ?? "", "date", (to) => update({ to }));
+    this.digestSelect(parent, "Digest format", settings.mode, [
+      { value: "ai", label: "AI summary" },
+      { value: "excerpts", label: "Links and excerpts · no AI" },
+    ], (mode) => update({ mode: mode as DigestWorkflowSettings["mode"] }));
+    const profileOptions = [
+      { value: "", label: "Use default profile" },
+      ...this.c.config.profiles.map((profile) => ({ value: profile.id, label: profile.name })),
+    ];
+    this.digestSelect(parent, "Recognition profile", settings.profileId ?? "", profileOptions, (profileId) => update({ profileId: profileId || undefined }));
+    this.renderDigestPromptField(parent, settings.promptFile, (promptFile) => update({ promptFile }), returnScreen);
+    this.renderDigestRefreshField(parent, settings.refresh, (refresh) => update({ refresh }), "Before collecting notes");
+    const folder = this.digestField(parent, "Digest folder", settings.folder, "text", (folder) => update({ folder }), "Choose an existing folder or enter a folder path inside this vault.", "st-digest-folder-field");
+    folder.field.classList.add("st-setting-row-wide");
+    const folderControls = el(folder.field, "div", undefined, "st-digest-folder-controls st-output-folder-controls");
+    folderControls.append(folder.input);
+    btn(folderControls, "Choose folder", () => this.chooseDigestFolder(returnScreen, settings.folder), "st-button st-text-button");
+  }
+  private renderDigestScheduleEditor(parent: HTMLElement, settings: DigestWorkflowSettings, change: (next: DigestWorkflowSettings) => void) {
+    const section = el(parent, "section", undefined, "st-digest-schedule-editor st-settings-section");
+    el(section, "h3", "Schedule", "st-subsection-heading");
+    const current = () => this.screen === "settings"
+      ? this.settingsDraft?.digestWorkflow ?? settings
+      : this.digestWorkflowDraft ?? settings;
+    const updateSchedule = (patch: Partial<DigestWorkflowSettings["schedule"]>) => {
+      const latest = current();
+      change({ ...latest, schedule: { ...latest.schedule, ...patch } });
+    };
+    const enabled = el(section, "div", undefined, "st-digest-schedule-enable");
+    const enabledInput = el(enabled, "input", undefined, "st-digest-checkbox") as HTMLInputElement;
+    enabledInput.type = "checkbox";
+    enabledInput.checked = settings.schedule.enabled;
+    enabledInput.id = `st-digest-${crypto.randomUUID()}`;
+    const enabledLabel = el(enabled, "label", "Run digests on a schedule", "st-digest-check-label");
+    enabledLabel.htmlFor = enabledInput.id;
+    enabledInput.addEventListener("change", () => updateSchedule({ enabled: enabledInput.checked }));
+    el(section, "p", "Refresh notes → Update transcripts → Generate digest", "st-caption st-digest-schedule-sequence");
+    const timing = el(section, "div", undefined, "st-digest-timing");
+    const hour = this.digestField(timing, "Hour", String(settings.schedule.hour), "number", () => {});
+    hour.input.min = "0"; hour.input.max = "23"; hour.input.step = "1"; hour.input.inputMode = "numeric";
+    const hourError = el(hour.field, "p", "Enter a whole number from 0 to 23.", "st-error st-digest-time-error");
+    hourError.hidden = true;
+    hourError.id = `${hour.input.id}-error`;
+    const minute = this.digestField(timing, "Minute", String(settings.schedule.minute), "number", () => {});
+    minute.input.min = "0"; minute.input.max = "59"; minute.input.step = "1"; minute.input.inputMode = "numeric";
+    const minuteError = el(minute.field, "p", "Enter a whole number from 0 to 59.", "st-error st-digest-time-error");
+    minuteError.hidden = true;
+    minuteError.id = `${minute.input.id}-error`;
+    const updateTime = (input: HTMLInputElement, error: HTMLElement, key: "hour" | "minute", minimum: number, maximum: number) => {
+      const value = input.valueAsNumber;
+      const valid = Number.isInteger(value) && value >= minimum && value <= maximum;
+      updateSchedule({ [key]: valid ? value : Number.NaN });
+      error.hidden = valid;
+      input.setAttribute("aria-invalid", String(!valid));
+      if (!valid) input.setAttribute("aria-describedby", error.id);
+      else input.removeAttribute("aria-describedby");
+    };
+    hour.input.addEventListener("input", () => updateTime(hour.input, hourError, "hour", 0, 23));
+    minute.input.addEventListener("input", () => updateTime(minute.input, minuteError, "minute", 0, 59));
+    const weekdays = el(section, "fieldset", undefined, "st-digest-weekdays");
+    el(weekdays, "legend", "Days of the week", "st-digest-legend");
+    const dayNames = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+    const dayList = el(weekdays, "div", undefined, "st-digest-day-list");
+    for (const [day, name] of dayNames.entries()) {
+      const label = el(dayList, "label", undefined, "st-digest-day");
+      const input = el(label, "input") as HTMLInputElement;
+      input.type = "checkbox";
+      input.value = String(day);
+      input.checked = settings.schedule.weekdays.includes(day);
+      input.setAttribute("aria-label", name);
+      el(label, "span", name.slice(0, 3));
+      input.addEventListener("change", () => {
+        const selected = new Set(current().schedule.weekdays);
+        if (input.checked) selected.add(day); else selected.delete(day);
+        updateSchedule({ weekdays: [...selected].sort((a, b) => a - b) });
+      });
+    }
+    if (!settings.schedule.weekdays.length) el(section, "p", "Select at least one day.", "st-error st-digest-weekday-error");
+    this.digestSelect(section, "If a scheduled run was missed", settings.schedule.missed, [
+      { value: "run", label: "Run the latest missed time" },
+      { value: "skip", label: "Skip missed runs" },
+    ], (missed) => updateSchedule({ missed: missed as DigestWorkflowSettings["schedule"]["missed"] }));
+    this.renderDigestRefreshField(section, settings.refresh, (refresh) => change({ ...current(), refresh }), "Refresh sources first");
+  }
+  private digestRunLabel(run: DigestWorkflowRunSummary) {
+    const range = run.range.from === run.range.to ? run.range.from : `${run.range.from} – ${run.range.to}`;
+    return `${range} · ${run.stage}`;
+  }
+  private renderDigestHistory(parent: HTMLElement) {
+    parent.empty();
+    const status = this.c.digestWorkflowStatus;
+    if (this.digestHistoryError) el(parent, "p", this.digestHistoryError, "st-error").setAttribute("role", "alert");
+    const legacy = this.c.dailyDigestStatus;
+    if (legacy?.issue) {
+      const row = el(parent, "article", undefined, "st-digest-run st-digest-run-legacy");
+      el(row, "strong", "Previous daily digest needs attention", "st-digest-run-title");
+      el(row, "p", legacy.issue, "st-caption");
+      if (this.c.retryDailyDigest) {
+        const retry = btn(row, "Retry previous digest", () => {
+          retry.disabled = true;
+          void this.c.retryDailyDigest!().catch((error) => {
+            this.digestHistoryError = err(error);
+            this.refreshDigestsLive();
+          }).finally(() => { if (retry.isConnected) retry.disabled = false; });
+        }, "st-button st-text-button");
+      }
+    }
+    const runs = [...(status?.runs ?? [])].sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
+    if (!runs.length && !legacy?.issue) el(parent, "p", "No digest runs yet.", "st-empty");
+    for (const run of runs) {
+      const row = el(parent, "article", undefined, "st-digest-run");
+      el(row, "strong", this.digestRunLabel(run), "st-digest-run-title");
+      el(row, "p", `${run.sourceCount} source${run.sourceCount === 1 ? "" : "s"}${run.path ? ` · ${run.path}` : ""}`, "st-caption st-digest-run-path");
+      if (run.warnings.length) {
+        const warnings = el(row, "div", undefined, "st-digest-run-warning-block");
+        el(warnings, "strong", "Coverage warnings", "st-digest-run-warning-title");
+        const warningList = el(warnings, "ul", undefined, "st-digest-run-warnings");
+        for (const warning of run.warnings) el(warningList, "li", warning);
+      }
+      if (run.issues.length) {
+        const issueList = el(row, "ul", undefined, "st-digest-run-issues");
+        for (const issue of run.issues) el(issueList, "li", issue.message);
+      }
+      if (run.path || ["complete", "generated", "publish"].includes(run.stage)) {
+        btn(row, "Open", () => {
+          if (run.path) safe(this.c.openOutput(run.path));
+          else new Notice("This digest has not been published yet.");
+        }, "st-button st-text-button");
+      }
+      if (run.stage === "failed") {
+        btn(row, "Retry safe steps", () => safe(this.c.retryDigestRun?.(run.id) ?? Promise.resolve()), "st-button st-text-button").disabled = !this.c.retryDigestRun;
+      }
+      if (run.hasGenerated && ["generated", "publish", "failed"].includes(run.stage)) {
+        btn(row, "Recover as copy", () => safe(this.c.retryDigestRun?.(run.id, { copy: true }) ?? Promise.resolve()), "st-button st-text-button").disabled = !this.c.retryDigestRun;
+      }
+      if (run.stage === "uncertain") {
+        btn(row, "Retry AI request", () => {
+          if (!window.confirm("The previous AI request may have completed. Retrying can send another paid request. Continue?")) return;
+          safe(this.c.retryDigestRun?.(run.id, { allowRequest: true }) ?? Promise.resolve());
+        }, "st-button st-text-button st-digest-retry-request").disabled = !this.c.retryDigestRun;
+      }
+    }
+  }
+  private refreshDigestsLive() {
+    const status = this.c.digestWorkflowStatus;
+    if (this.digestLive) {
+      const message = status?.running
+        ? `Digest ${status.stage}…`
+        : status?.issue ?? (this.digestManualBusy ? "Preparing digest…" : "Ready to generate.");
+      setText(this.digestLive, message);
+      this.digestLive.classList.toggle("st-error", !!status?.issue);
+      this.digestLive.setAttribute("role", status?.issue ? "alert" : "status");
+    }
+    if (this.digestHistory) this.renderDigestHistory(this.digestHistory);
+  }
+  private renderDigests() {
+    this.renderDesktopTabs("digests");
+    const settings = this.digestWorkflowDraft ?? (this.digestWorkflowDraft = this.readDigestWorkflowSettings());
+    const root = el(this.body, "section", undefined, "st-digest-screen st-form-layout");
+    const intro = el(root, "section", undefined, "st-configuration-card st-digest-settings-card");
+    el(intro, "h2", "Create a digest", "st-section-heading");
+    el(intro, "p", "Choose transcript sources and a date range. Links and excerpts are generated locally; AI summaries use your configured provider.", "st-caption");
+    const allRules = this.c.config.rules.filter((rule) => rule.enabled);
+    const selected = new Set(this.digestSelectionIds);
+    const sourceGroup = el(intro, "fieldset", undefined, "st-digest-sources");
+    el(sourceGroup, "legend", "Sources", "st-digest-legend");
+    if (!allRules.length) el(sourceGroup, "p", "Enable a source in Sources before creating a digest.", "st-empty");
+    const sourceActions = el(sourceGroup, "div", undefined, "st-digest-source-actions");
+    btn(sourceActions, "Select all", () => {
+      this.digestSelectionIds = allRules.map((rule) => rule.id);
+      settings.ruleIds = [];
+      this.render();
+    }, "st-button st-text-button");
+    btn(sourceActions, "Clear selection", () => {
+      this.digestSelectionIds = [];
+      settings.ruleIds = [];
+      this.render();
+    }, "st-button st-text-button");
+    const sourceList = el(sourceGroup, "div", undefined, "st-digest-source-list");
+    for (const rule of allRules) {
+      const label = el(sourceList, "label", undefined, "st-digest-source-option");
+      const checkbox = el(label, "input") as HTMLInputElement;
+      checkbox.type = "checkbox";
+      checkbox.checked = selected.has(rule.id);
+      checkbox.value = rule.id;
+      el(label, "span", rule.source || rule.id);
+      checkbox.addEventListener("change", () => {
+        const next = new Set(this.digestSelectionIds);
+        if (checkbox.checked) next.add(rule.id); else next.delete(rule.id);
+        this.digestSelectionIds = [...next];
+        const all = new Set(allRules.map((item) => item.id));
+        settings.ruleIds = this.digestSelectionIds.length === all.size && this.digestSelectionIds.every((id) => all.has(id))
+          ? []
+          : [...this.digestSelectionIds];
+        this.render();
+      });
+    }
+    this.renderDigestConfiguration(intro, settings, (next) => { this.digestWorkflowDraft = next; }, "digests");
+    const schedule = el(root, "section", undefined, "st-configuration-card st-digest-schedule-card");
+    this.renderDigestScheduleEditor(schedule, settings, (next) => { this.digestWorkflowDraft = next; });
+    const nextRun = this.c.digestWorkflowStatus?.nextRun;
+    if (nextRun) el(schedule, "p", `Next scheduled digest: ${new Date(nextRun).toLocaleString()}`, "st-caption st-digest-next-run");
+    const status = this.c.digestWorkflowStatus;
+    const digestLive = el(root, "p", status?.running ? `Digest ${status.stage}…` : status?.issue ?? "Ready to generate.", status?.issue ? "st-error st-digest-live" : "st-caption st-digest-live");
+    this.digestLive = digestLive;
+    digestLive.setAttribute("role", status?.issue ? "alert" : "status");
+    digestLive.setAttribute("aria-live", "polite");
+    const history = el(root, "section", undefined, "st-configuration-card st-digest-history-card");
+    el(history, "h2", "Digest history", "st-section-heading");
+    const digestHistory = el(history, "div", undefined, "st-digest-history");
+    this.digestHistory = digestHistory;
+    this.renderDigestHistory(digestHistory);
+    const actions = el(this.footer, "div", undefined, "st-actions st-digest-actions");
+    const save = btn(actions, this.digestSettingsBusy ? "Saving…" : "Save digest settings", () => void this.saveDigestWorkflowSettings(), "st-button st-text-button");
+    save.disabled = this.digestSettingsBusy || !this.c.saveDigestWorkflowSettings || !this.digestSelectionIds.length;
+    const generate = btn(actions, this.digestManualBusy ? "Generating…" : "Generate now", () => void this.generateDigestNow(), "st-button st-primary st-digest-generate");
+    generate.disabled = this.digestManualBusy || !this.c.generateDigest || !this.digestSelectionIds.length || settings.mode === "ai" && !aiOn(this.c);
+  }
+  private async saveDigestWorkflowSettings() {
+    const settings = this.digestWorkflowDraft;
+    if (!settings || !this.c.saveDigestWorkflowSettings || this.digestSettingsBusy) return;
+    const all = this.c.config.rules.filter((rule) => rule.enabled).map((rule) => rule.id);
+    settings.ruleIds = this.digestSelectionIds.length === all.length && all.every((id) => this.digestSelectionIds.includes(id)) ? [] : [...this.digestSelectionIds];
+    try {
+      validateDigestWorkflowSettings(settings);
+      this.digestSettingsBusy = true;
+      this.render();
+      await this.c.saveDigestWorkflowSettings(settings);
+      this.digestWorkflowDraft = this.readDigestWorkflowSettings();
+      this.digestSelectionIds = this.digestWorkflowDraft.ruleIds.length ? [...this.digestWorkflowDraft.ruleIds] : all;
+      this.digestHistoryError = "";
+      new Notice("Digest settings saved.");
+    } catch (error) {
+      this.digestHistoryError = err(error);
+      new Notice(`Could not save digest settings: ${err(error)}`);
+    } finally {
+      this.digestSettingsBusy = false;
+      if (this.screen === "digests") this.render();
+    }
+  }
+  private async generateDigestNow() {
+    const settings = this.digestWorkflowDraft;
+    if (!settings || !this.c.generateDigest || this.digestManualBusy) return;
+    const all = this.c.config.rules.filter((rule) => rule.enabled).map((rule) => rule.id);
+    if (!this.digestSelectionIds.length) return;
+    const ruleIds = this.digestSelectionIds.length === all.length && all.every((id) => this.digestSelectionIds.includes(id))
+      ? []
+      : [...this.digestSelectionIds];
+    const options: Partial<DigestWorkflowSettings> = { ...settings, ruleIds };
+    try {
+      validateDigestWorkflowSettings({ ...settings, ruleIds });
+      this.digestManualBusy = true;
+      if (this.digestLive) setText(this.digestLive, "Preparing digest…");
+      const buttons = Array.from(this.footer.querySelectorAll<HTMLButtonElement>("button"));
+      buttons.forEach((button) => { button.disabled = true; });
+      await this.c.generateDigest(options);
+      this.digestHistoryError = "";
+      new Notice("Digest run finished. Review its stage, output, and warnings in history.");
+    } catch (error) {
+      this.digestHistoryError = err(error);
+      if (this.digestLive) setText(this.digestLive, err(error));
+      new Notice(`Could not create digest: ${err(error)}`);
+    } finally {
+      this.digestManualBusy = false;
+      if (this.screen === "digests") this.render();
+    }
+  }
+  private renderDesktopTabs(active: "mirrors" | "sources" | "queue" | "digests") {
     const nav = el(this.body, "nav", undefined, "st-desktop-tabs st-view-tabs");
     nav.setAttribute("aria-label", "Transcript sections");
     const mirrors = btn(
@@ -1134,6 +1593,12 @@ class MirrorsModal extends Modal {
       `st-desktop-tab st-view-tab${active === "queue" ? " is-active" : ""}`,
     );
     if (active === "queue") queue.setAttribute("aria-current", "page");
+    btn(
+      nav,
+      "Digests",
+      () => this.openDigests(),
+      `st-desktop-tab st-view-tab${active === "digests" ? " is-active" : ""}`,
+    ).toggleAttribute("aria-current", active === "digests");
   }
   private updateClick() {
     const p = this.c.progress;
@@ -3818,19 +4283,20 @@ class MirrorsModal extends Modal {
     const parts = this.outputPickerPath.split("/").filter(Boolean);
     if (parts.length) {
       const breadcrumbs = el(root, "nav", undefined, "st-browser-breadcrumbs");
-      breadcrumbs.setAttribute("aria-label", ["support", "prompts"].includes(this.folderPickerPurpose) ? "Vault folder path" : "Output folder path");
+      const vaultFolderPurpose = ["support", "prompts", "digest-workflow"].includes(this.folderPickerPurpose);
+      breadcrumbs.setAttribute("aria-label", vaultFolderPurpose ? "Vault folder path" : "Output folder path");
       const up = btn(breadcrumbs, "Up", () => {
         this.outputPickerPath = parts.slice(0, -1).join("/");
         this.render();
       }, "st-browser-crumb st-browser-up");
-      const rootLabel = ["support", "prompts"].includes(this.folderPickerPurpose) ? "vault root" : "output root";
+      const rootLabel = vaultFolderPurpose ? "vault root" : "output root";
       up.setAttribute("aria-label", `Up to ${parts.length > 1 ? parts.slice(0, -1).join("/") : rootLabel}`);
-      const rootCrumb = btn(breadcrumbs, ["support", "prompts"].includes(this.folderPickerPurpose) ? "Vault root" : "Output root", () => {
+      const rootCrumb = btn(breadcrumbs, vaultFolderPurpose ? "Vault root" : "Output root", () => {
         this.outputPickerPath = "";
         this.render();
       }, "st-browser-crumb st-browser-root");
-      rootCrumb.setAttribute("aria-label", ["support", "prompts"].includes(this.folderPickerPurpose) ? "Browse from vault root" : "Choose output folder root");
-      rootCrumb.setAttribute("title", ["support", "prompts"].includes(this.folderPickerPurpose) ? "Return to the vault root" : "Return to the output folder root");
+      rootCrumb.setAttribute("aria-label", vaultFolderPurpose ? "Browse from vault root" : "Choose output folder root");
+      rootCrumb.setAttribute("title", vaultFolderPurpose ? "Return to the vault root" : "Return to the output folder root");
       for (let index = 0; index < parts.length; index++) {
         el(breadcrumbs, "span", "›", "st-browser-separator");
         const path = parts.slice(0, index + 1).join("/");
@@ -3849,10 +4315,12 @@ class MirrorsModal extends Modal {
       actions,
       "Cancel",
       () => {
-        this.screen = this.folderPickerPurpose === "output" ? "editor" : "settings";
+      this.screen = this.folderPickerPurpose === "output" ? "editor"
+        : this.folderPickerPurpose === "digest-workflow" ? this.outputFolderReturnScreen : "settings";
         if (this.folderPickerPurpose === "support") this.settingsTab = "storage";
         if (this.folderPickerPurpose === "default-output") this.settingsTab = "connection";
-        if (this.folderPickerPurpose === "daily-digest" || this.folderPickerPurpose === "prompts") this.settingsTab = "storage";
+        if (this.folderPickerPurpose === "prompts") this.settingsTab = "storage";
+        if (this.folderPickerPurpose === "digest-workflow" && this.outputFolderReturnScreen === "settings") this.settingsTab = "updates";
         this.render();
       },
       "st-button st-text-button",
@@ -3876,12 +4344,18 @@ class MirrorsModal extends Modal {
           d.defaultOutput = this.outputPickerPath;
           this.settingsTab = "connection";
           this.screen = "settings";
-        } else if (this.folderPickerPurpose === "daily-digest") {
-          const d = this.settingsDraft;
-          if (!d) return;
-          d.dailyDigest.folder = this.outputPickerPath;
-          this.settingsTab = "storage";
-          this.screen = "settings";
+        } else if (this.folderPickerPurpose === "digest-workflow") {
+          if (this.outputFolderReturnScreen === "settings") {
+            const d = this.settingsDraft;
+            if (!d) return;
+            d.digestWorkflow.folder = this.outputPickerPath;
+            this.settingsTab = "updates";
+          } else {
+            const d = this.digestWorkflowDraft;
+            if (!d) return;
+            d.folder = this.outputPickerPath;
+          }
+          this.screen = this.outputFolderReturnScreen;
         } else if (this.folderPickerPurpose === "prompts") {
           const d = this.settingsDraft;
           if (!d) return;
@@ -4230,7 +4704,7 @@ class MirrorsModal extends Modal {
     };
     const connectionPanel = addPanel("connection", "Connection");
     const recognitionPanel = addPanel("recognition", "Recognition");
-    const updatesPanel = addPanel("updates", "Updates");
+    const updatesPanel = addPanel("updates", "Automation (Updates)");
     const storagePanel = addPanel("storage", "Storage");
     const connection = el(connectionPanel, "section", undefined, "st-settings-section st-settings-connection st-configuration-card");
     el(connection, "h2", "Recognition provider", "st-section-heading");
@@ -4532,6 +5006,9 @@ class MirrorsModal extends Modal {
     const transientRetries = this.number(updateOptions, "Transient retries", d.transientRetries, 0, 5, (value) => { d.transientRetries = value; });
     const retryField = transientRetries.closest<HTMLElement>(".st-field");
     if (retryField) this.help(retryField, "Retries temporary connection or service failures. Set to 0 to disable retries.", "Transient retries");
+    const digestSchedule = el(updatesPanel, "section", undefined, "st-settings-section st-configuration-card st-digest-schedule-card");
+    el(digestSchedule, "h2", "Scheduled digests", "st-section-heading");
+    this.renderDigestScheduleEditor(digestSchedule, d.digestWorkflow, (next) => { d.digestWorkflow = next; });
     const general = d.profiles.find((p) => p.id === "general") ?? d.profiles[0];
     const library = el(recognitionPanel, "section", undefined, "st-settings-section st-settings-prompts st-configuration-card");
     if (general) {
@@ -4568,7 +5045,7 @@ class MirrorsModal extends Modal {
     const libraryHeader = el(library, "div", undefined, "st-settings-action-row");
     el(libraryHeader, "h2", "Prompts", "st-section-heading");
     if (this.c.promptFiles)
-      btn(libraryHeader, "Open prompt library", () => { this.screen = "prompts"; this.render(); }, "st-button st-text-button st-prompt-library-open");
+      btn(libraryHeader, "Open prompt library", () => this.openPromptLibrary("settings"), "st-button st-text-button st-prompt-library-open");
     else
       el(library, "p", "Saved prompt templates are unavailable.", "st-caption");
     const cleanupDefaults = this.configurationDisclosure(library, this.settingsDisclosures, "cleanup", "Legacy cleanup instructions", "st-cleanup-defaults");
@@ -4677,31 +5154,6 @@ class MirrorsModal extends Modal {
       (value) => { d.excludeSupportFilesFromSearch = value; },
       "Keeps plugin data out of native Search and Quick Switcher results. It does not affect transcript files.",
     );
-    const digest = el(storagePanel, "section", undefined, "st-settings-section st-daily-digest st-configuration-card");
-    el(digest, "h2", "Daily digest", "st-section-heading");
-    this.toggle(digest, "Create a daily digest", d.dailyDigest.enabled, (value) => { d.dailyDigest.enabled = value; }, "At the selected local hour, create a note for the previous day with local links and excerpts from transcripts changed that day. This does not use AI.");
-    const digestFolder = this.text(digest, "Digest folder", d.dailyDigest.folder, (value) => { d.dailyDigest.folder = value; }, "Vault folder for daily notes.");
-    const digestFolderField = digestFolder.closest<HTMLElement>(".st-field");
-    digestFolderField?.classList.add("st-daily-digest-folder-field", "st-setting-row-wide");
-    const digestFolderControls = el(digestFolderField ?? digest, "div", undefined, "st-output-folder-controls");
-    digestFolderControls.append(digestFolder);
-    btn(digestFolderControls, "Choose folder", () => {
-      this.folderPickerPurpose = "daily-digest";
-      this.outputPickerPath = "";
-      this.outputFolderSearch = "";
-      this.browserError = "";
-      this.screen = "output-folders";
-      this.render();
-    }, "st-button st-text-button");
-    const digestHour = this.number(digest, "Create at local hour", d.dailyDigest.hour, 0, 23, (value) => { d.dailyDigest.hour = value; });
-    digestHour.closest<HTMLElement>(".st-field")?.classList.add("st-digest-hour-field", "st-setting-row-wide");
-    const digestStatus = this.c.dailyDigestStatus;
-    if (digestStatus) {
-      const status = el(digest, "p", digestStatus.issue ?? digestStatus.message, digestStatus.issue ? "st-error" : "st-caption");
-      status.setAttribute("role", "status");
-      if (digestStatus.issue && this.c.retryDailyDigest)
-        btn(digest, "Check now", () => safe(this.c.retryDailyDigest!()), "st-button st-text-button");
-    }
     const savedData = el(storagePanel, "section", undefined, "st-settings-section st-configuration-card st-settings-action-row");
     el(savedData, "h2", "Saved data", "st-section-heading");
     btn(savedData, "Review storage", () => this.openStorage(), "st-button st-text-button st-review-storage");
@@ -4733,11 +5185,10 @@ class MirrorsModal extends Modal {
           const supportFolder = d.supportFolder.trim().replace(/\\/g, "/").replace(/\/+$/, "");
           const promptFolder = d.promptFolder.trim().replace(/\\/g, "/").replace(/\/+$/, "");
           const defaultOutput = d.defaultOutput.trim().replace(/\\/g, "/").replace(/\/+$/, "");
-          const dailyDigest = {
-            enabled: d.dailyDigest.enabled,
-            folder: d.dailyDigest.folder.trim().replace(/\\/g, "/").replace(/\/+$/, ""),
-            hour: Math.max(0, Math.min(23, Math.round(d.dailyDigest.hour))),
-          };
+          const digestWorkflow = normalizeDigestWorkflowSettings({
+            ...d.digestWorkflow,
+            folder: d.digestWorkflow.folder.trim().replace(/\\/g, "/").replace(/\/+$/, ""),
+          });
           try {
             validateDestination(supportFolder);
             validateDestination(promptFolder);
@@ -4747,9 +5198,10 @@ class MirrorsModal extends Modal {
             validateDestination(defaultOutput);
             if (this.isOperationalDataPath(defaultOutput))
               throw new Error("Choose a transcript folder outside reserved plugin data locations.");
-            validateDestination(dailyDigest.folder);
-            if (this.isOperationalDataPath(dailyDigest.folder))
-              throw new Error("Choose a daily digest folder outside reserved plugin data locations.");
+            validateDestination(digestWorkflow.folder);
+            if (this.isOperationalDataPath(digestWorkflow.folder))
+              throw new Error("Choose a digest folder outside reserved plugin data locations.");
+            validateDigestWorkflowSettings(digestWorkflow);
           } catch (error) {
               new Notice(`Invalid folder setting: ${err(error)}`);
             this.setFormControlsDisabled(false);
@@ -4757,7 +5209,7 @@ class MirrorsModal extends Modal {
           }
           d.supportFolder = supportFolder;
           d.defaultOutput = defaultOutput;
-          d.dailyDigest = dailyDigest;
+          d.digestWorkflow = digestWorkflow;
           const currentStoragePreferences = controller.storagePreferences?.() ?? {
             hideInExplorer: true,
             excludeFromSearch: true,
@@ -4801,7 +5253,7 @@ class MirrorsModal extends Modal {
             diagramImage: (this.c.config as typeof this.c.config & { diagramImage?: typeof d.diagramImage }).diagramImage,
             diagramImageApiKey: this.c.diagramImageApiKey,
             defaultOutput: (this.c.config as typeof this.c.config & { defaultOutput?: string }).defaultOutput,
-            dailyDigest: (this.c.config as typeof this.c.config & { dailyDigest?: { enabled: boolean; folder: string; hour: number } }).dailyDigest,
+            digestWorkflow: this.readDigestWorkflowSettings(),
           };
           const editedCleanup = d.cleanupPrompt !== this.settingsCleanupPromptBaseline;
           const currentCleanup = previous.cleanupPrompt ?? DEFAULT_CLEANUP_PROMPT;
@@ -4839,18 +5291,26 @@ class MirrorsModal extends Modal {
           this.c.saveDiagramImageSettings?.(d.diagramImage);
           const outputConfig = this.c.config as typeof this.c.config & { defaultOutput?: string };
           outputConfig.defaultOutput = defaultOutput === TRANSCRIPTS_ROOT ? undefined : defaultOutput;
-          const digestConfig = this.c.config as typeof this.c.config & { dailyDigest?: { enabled: boolean; folder: string; hour: number } };
-          digestConfig.dailyDigest = dailyDigest;
           let configSaved = false;
+          let digestSaved = false;
           try {
-            await this.saveConfigQueued();
-            configSaved = true;
+            const digestSettingsChanged = JSON.stringify(previous.digestWorkflow) !== JSON.stringify(digestWorkflow);
+            if (digestSettingsChanged) {
+              if (!this.c.saveDigestWorkflowSettings) throw new Error("Digest settings are unavailable in this runtime.");
+              await this.c.saveDigestWorkflowSettings(digestWorkflow);
+              digestSaved = true;
+              configSaved = true;
+            } else {
+              await this.saveConfigQueued();
+              configSaved = true;
+            }
             if (storagePreferencesChanged)
               await controller.setStoragePreferences!({
                 hideInExplorer: d.hideSupportFolderInExplorer,
                 excludeFromSearch: d.excludeSupportFilesFromSearch,
               });
             this.settingsDraft = undefined;
+            this.digestWorkflowDraft = undefined;
             this.goBack();
           } catch (error) {
             if (configSaved) {
@@ -4885,8 +5345,8 @@ class MirrorsModal extends Modal {
             if (previous.diagramImage) this.c.saveDiagramImageSettings?.(previous.diagramImage);
             if (outputConfig.defaultOutput === (defaultOutput === TRANSCRIPTS_ROOT ? undefined : defaultOutput))
               outputConfig.defaultOutput = previous.defaultOutput;
-            if (JSON.stringify(digestConfig.dailyDigest) === JSON.stringify(dailyDigest))
-              digestConfig.dailyDigest = previous.dailyDigest;
+            if (digestSaved && this.c.saveDigestWorkflowSettings)
+              await this.c.saveDigestWorkflowSettings(previous.digestWorkflow);
             new Notice(err(error));
           } finally {
             this.setFormControlsDisabled(false);

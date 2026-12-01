@@ -5087,3 +5087,177 @@ test("source identity integration: a permission failure never archives a previou
   assert.notEqual(f.plugin.store.notebooks[source].status,"missing");
   assert.ok(![...f.files.keys()].some(path=>path.startsWith("_supernote/Archive/")));
 });
+
+test("digest workflow runtime: manual excerpts run with scheduling and AI disabled",async()=>{
+  const f=fixture(1);await f.plugin.update();const paid=f.calls.length,original=f.files.get("Mirror/a.md");
+  f.plugin.aiEnabled=false;
+  const run=await f.plugin.generateDigest({mode:"excerpts",refresh:"none",folder:"Digests"});
+  assert.equal(run.stage,"complete");assert.equal(f.calls.length,paid);
+  assert.match(f.files.get(run.path),/Mirror\/a\.md/);assert.equal(f.files.get("Mirror/a.md"),original);
+  assert.equal(f.plugin.digestWorkflowStatus.runs[0].id,run.id);
+});
+
+test("digest workflow runtime: AI uses chosen Markdown prompt, frozen text and existing token/cost limits",async()=>{
+  const f=fixture(1);await f.plugin.update();const paid=f.calls.length;
+  f.plugin.vaultPrompts={resolve:async(ref,kind)=>{assert.equal(kind,"digest");return {path:ref.path,text:"Summarize questions with source links.",hash:await sharedHash("prompt")};}};
+  globalThis.__response=async request=>{const body=JSON.parse(request.body);f.calls.push(body);
+    return {status:200,json:{status:"completed",usage:{input_tokens:20,output_tokens:10},output:[{type:"message",content:[{type:"output_text",text:"## Questions\n\nA grounded summary."}]}]}};};
+  const options={mode:"ai",refresh:"none",folder:"Digests",promptFile:{path:"Prompts/Digest.md"}};
+  const run=await f.plugin.generateDigest(options);
+  assert.equal(run.stage,"complete");assert.equal(f.calls.length,paid+1);
+  const request=f.calls.at(-1);assert(request.max_output_tokens<=f.plugin.costs.settings.maxOutputTokens);
+  const text=request.input[0].content[0].text;
+  assert.match(text,/Summarize questions/);assert.match(text,/BEGIN QUOTED TRANSCRIPT/);assert.match(text,/text 1/);
+  assert.equal(request.input[0].content.some(item=>item.type==="input_image"),false);
+  assert.match(f.files.get(run.path),/A grounded summary/);
+  const again=await f.plugin.generateDigest(options);assert.equal(again.stage,"complete");assert.equal(f.calls.length,paid+1,"same admitted content must reuse saved paid digest");
+});
+
+test("digest workflow runtime: failed publication retains AI response and recovery creates a protected copy",async()=>{
+  const f=fixture(1);await f.plugin.update();let digestCalls=0;
+  globalThis.__response=async()=>{digestCalls++;return {status:200,json:{status:"completed",usage:{input_tokens:20,output_tokens:10},output:[{type:"message",content:[{type:"output_text",text:"Saved paid digest"}]}]}};};
+  const create=f.app.vault.create;
+  f.app.vault.create=async(path,text)=>{if(path.startsWith("Digests/")){f.files.set(path,"User's existing note");throw Error("Path appeared during save");}return create(path,text);};
+  const run=await f.plugin.generateDigest({mode:"ai",refresh:"none",folder:"Digests"});
+  assert.equal(run.stage,"failed");assert.equal(run.generated,"Saved paid digest");assert.equal(digestCalls,1);
+  assert.equal(f.files.get(run.path),"User's existing note");f.app.vault.create=create;
+  const recovered=await f.plugin.retryDigestRun(run.id,{copy:true});
+  assert.equal(recovered.stage,"complete");assert.equal(digestCalls,1);assert.match(f.files.get(recovered.path),/Saved paid digest/);
+  assert.equal(f.files.get(run.path),"User's existing note");
+});
+
+test("digest workflow runtime: interrupted provider outcome blocks implicit repeat",async()=>{
+  const f=fixture(1);await f.plugin.update();let digestCalls=0;
+  globalThis.__response=async()=>{digestCalls++;throw Error("Connection lost after dispatch");};
+  const options={mode:"ai",refresh:"none",folder:"Digests"},run=await f.plugin.generateDigest(options);
+  assert.equal(run.stage,"uncertain");assert.equal(digestCalls,1);
+  await assert.rejects(f.plugin.retryDigestRun(run.id),/Explicit authorization/);
+  const repeated=await f.plugin.generateDigest(options);assert.equal(repeated.stage,"failed");assert.equal(digestCalls,1);
+});
+
+test("digest workflow runtime: local refresh is restricted to selected rules and preserves unrelated ownership",async()=>{
+  const f=fixture(1);await f.plugin.update();const original=f.files.get("Mirror/a.md");
+  f.plugin.config.rules.push({...structuredClone(f.plugin.config.rules[0]),id:"other",source:"/storage/emulated/0/Note/Other",output:"Other"});
+  const list=f.reader.list;f.reader.list=async(path,...args)=>path==="/storage/emulated/0/Note/Other"?[]:list(path,...args);
+  const run=await f.plugin.generateDigest({mode:"excerpts",refresh:"local",ruleIds:["other"],folder:"Digests"});
+  assert.equal(run.stage,"empty",JSON.stringify(run.issues));assert.equal(f.files.get("Mirror/a.md"),original);
+  assert.equal(f.plugin.store.notebooks[source].output,"Mirror/a.md");assert.notEqual(f.plugin.store.notebooks[source].status,"missing");
+});
+
+test("digest workflow runtime: configured full-text snapshots preserve historical text",async()=>{
+  const f=fixture(1);sharing(f,"digest-history-device");
+  f.plugin.config.digestWorkflow={...f.plugin.digestWorkflowSettings,mode:"excerpts",refresh:"none",folder:"Digests"};
+  await f.plugin.update();const text=f.files.get("Mirror/a.md");
+  const snapshots=[...f.files].filter(([path])=>path.startsWith("_supernote/Digest Inputs/")&&path.endsWith(".md"));
+  assert.equal(snapshots.length,1);assert.ok(snapshots[0][1].includes("text 1"));
+  f.files.set("Mirror/a.md",text+"\nUnverified later edit");
+  const run=await f.plugin.generateDigest({mode:"excerpts",refresh:"none",folder:"Digests"});
+  assert.equal(run.stage,"complete");assert.ok(run.input.warnings.some(warning=>warning.includes("unverified manual edits")));
+  assert.ok(!run.input.sources[0].text.includes("Unverified later edit"));
+});
+
+test("digest workflow runtime: active digest blocks overlapping provider changes and transcript work",async()=>{
+  const f=fixture(1);await f.plugin.update();let release,started;
+  const ready=new Promise(resolve=>{started=resolve;});
+  globalThis.__response=async()=>{started();await new Promise(resolve=>{release=resolve;});return {status:200,json:{status:"completed",usage:{input_tokens:20,output_tokens:10},output:[{type:"message",content:[{type:"output_text",text:"Digest after wait"}]}]}};};
+  const work=f.plugin.generateDigest({mode:"ai",refresh:"none",folder:"Digests"});await ready;
+  assert.throws(()=>{f.plugin.provider="subscription";},/active requests/);
+  await assert.rejects(f.plugin.update(),/digest workflow/);
+  await assert.rejects(f.plugin.cleanupDocument(source),/wait for active requests/);
+  release();assert.equal((await work).stage,"complete");
+});
+
+test("digest workflow runtime: legacy defaults migrate and one schedule is shared by Digests and Automation",async()=>{
+  const f=fixture(1);f.plugin.config.dailyDigest={enabled:true,hour:7,folder:"Legacy Digests"};
+  const defaults=f.plugin.digestWorkflowSettings;assert.equal(defaults.mode,"excerpts");assert.equal(defaults.period,"yesterday");
+  assert.equal(defaults.schedule.hour,7);assert.equal(defaults.folder,"Legacy Digests");
+  await f.plugin.saveDigestWorkflowSettings({...defaults,schedule:{...defaults.schedule,enabled:false,hour:19,minute:30}});
+  assert.equal(f.plugin.digestWorkflowSettings.schedule.hour,19);assert.equal(f.plugin.digestWorkflowSettings.schedule.minute,30);
+  assert.equal(f.plugin.config.dailyDigest.folder,"Legacy Digests");assert.equal(f.calls.length,0);
+});
+
+test("digest workflow runtime: scheduled refresh respects manual-only sources and no-op polls preserve cost totals",async()=>{
+  const f=fixture(1);f.plugin.initializing=false;f.plugin.config.rules[0].autoRecognize=false;
+  f.plugin.config.digestWorkflow={...f.plugin.digestWorkflowSettings,mode:"excerpts",refresh:"local",folder:"Digests",schedule:{enabled:true,hour:19,minute:0,weekdays:[0,1,2,3,4,5,6],missed:"run"}};
+  let time=new Date(2026,11,1,18);f.plugin.digestEngine.ports.now=()=>time;
+  await f.plugin.checkDigestWorkflow();assert.equal(f.calls.length,0);assert.equal(f.plugin.digestWorkflowStatus.runs.length,0);
+  time=new Date(2026,11,1,19,1);await f.plugin.checkDigestWorkflow();
+  const run=f.plugin.digestWorkflowStatus.runs[0];assert.equal(run.stage,"empty");
+  assert.ok(run.warnings.some(message=>message.includes("manual recognition")));assert.equal(f.calls.length,0);
+});
+
+test("digest workflow runtime: combined local update and digest share one spending run",async()=>{
+  const f=fixture(1);await f.plugin.update();const usual=globalThis.__response;
+  f.change([{id:"native:1",number:1,fingerprint:"changed-for-digest"}]);
+  globalThis.__response=async request=>{const body=JSON.parse(request.body),prompt=body.input[0].content[0].text;
+    if(!prompt.includes("BEGIN QUOTED TRANSCRIPT"))return usual(request);
+    f.calls.push(body);return {status:200,json:{status:"completed",usage:{input_tokens:20,output_tokens:10},output:[{type:"message",content:[{type:"output_text",text:"Updated note digest"}]}]}};
+  };
+  const run=await f.plugin.generateDigest({mode:"ai",refresh:"local",folder:"Digests"});
+  assert.equal(run.stage,"complete");assert.equal(f.plugin.costs.run.requests,2);
+  assert.match(run.input.sources[0].text,/text 2/);
+});
+
+test("digest workflow runtime: finite recognition limits produce visible incomplete coverage",async()=>{
+  const f=fixture(3);f.plugin.config.batchPages=1;f.plugin.config.continuous=false;
+  const run=await f.plugin.generateDigest({mode:"excerpts",refresh:"local",folder:"Digests"});
+  assert.equal(f.calls.length,1);assert.equal(run.stage,"complete");
+  assert.ok(run.input.warnings.some(message=>message.includes("awaiting recognition")));
+  assert.match(f.files.get(run.path),/Coverage/);
+  assert.equal(f.plugin.store.notebooks[source].status,"queued");
+});
+
+test("digest workflow runtime: synced snapshots use this device's calendar rather than the publisher folder date",async()=>{
+  const f=fixture(1);sharing(f,"timezone-device");await f.plugin.update();
+  f.plugin.store.notebooks[source].lastSaved="2026-11-29T01:00:00.000Z";
+  const notebookId=await notebookIdentity("linked-reflections","a.note");
+  await f.plugin.digestJournal().save({notebookId,path:"Mirror/a.md",day:"2026-11-30",changedAt:"2026-12-01T12:00:00.000Z",text:"Snapshot published in another timezone"});
+  f.plugin.digestEngine.ports.now=()=>new Date(2026,11,1,23,59);
+  const run=await f.plugin.generateDigest({mode:"excerpts",period:"custom",from:"2026-12-01",to:"2026-12-01",refresh:"none",folder:"Digests"});
+  assert.equal(run.stage,"complete");assert.equal(run.input.sources[0].day,"2026-12-01");
+  assert.match(run.input.sources[0].text,/another timezone/);
+});
+
+test("digest workflow runtime: scheduled AI with refresh off enters the active workflow before dispatch",async()=>{
+  const f=fixture(1);await f.plugin.update();f.plugin.initializing=false;
+  const today=new Date();let clock=new Date(today.getFullYear(),today.getMonth(),today.getDate(),18);
+  f.plugin.config.digestWorkflow={...f.plugin.digestWorkflowSettings,mode:"ai",refresh:"none",folder:"Digests",schedule:{enabled:true,hour:19,minute:0,weekdays:[0,1,2,3,4,5,6],missed:"run"}};
+  f.plugin.digestEngine.ports.now=()=>clock;
+  let digestCalls=0;globalThis.__response=async()=>{assert.equal(f.plugin.digestWorkflowStatus.running,true);digestCalls++;return {status:200,json:{status:"completed",usage:{input_tokens:20,output_tokens:10},output:[{type:"message",content:[{type:"output_text",text:"Scheduled summary"}]}]}};};
+  await f.plugin.checkDigestWorkflow();assert.equal(digestCalls,0);
+  clock=new Date(today.getFullYear(),today.getMonth(),today.getDate(),23,59,59);
+  await f.plugin.checkDigestWorkflow();assert.equal(digestCalls,1);
+  assert.equal(f.plugin.digestWorkflowStatus.runs[0].stage,"complete");
+});
+
+test("digest workflow runtime: pausing during awaited source refresh cannot start transcription",async()=>{
+  const f=fixture(1);let release,signal;
+  const started=new Promise(resolve=>{signal=resolve;});
+  f.app.plugins={plugins:{"supernote-cloud-sync":{refreshForTranscripts:async()=>{signal();await new Promise(resolve=>{release=resolve;});return {complete:true};}}}};
+  const work=f.plugin.generateDigest({mode:"excerpts",refresh:"cloud",folder:"Digests"});
+  await started;await assert.rejects(f.plugin.update(),/digest workflow/);f.plugin.pause();release();
+  const run=await work;assert.equal(run.stage,"failed");assert.match(run.issues[0].message,/paused/);
+  assert.equal(f.calls.length,0);assert.equal(f.files.has("Mirror/a.md"),false);
+});
+
+test("digest workflow runtime: subscription provider uses the same frozen text and durable dispatch boundary",async()=>{
+  const f=fixture(1);await f.plugin.update();f.plugin.provider="subscription";let requests=0;
+  f.plugin.session.recognize=async(model,image,instructions,beforeSend,options)=>{
+    assert.equal(image,"");assert.equal(options.textOnly,true);assert.deepEqual(options.images,[]);
+    assert(options.maxOutputTokens<=f.plugin.costs.settings.maxOutputTokens);
+    assert.match(instructions,/BEGIN QUOTED TRANSCRIPT/);assert.match(instructions,/text 1/);
+    if(!await beforeSend())return null;
+    assert.equal(f.plugin.digestWorkflowStatus.runs[0].stage,"requesting");requests++;
+    return {text:"Digest from the configured subscription",model,usage:{input_tokens:20,output_tokens:10}};
+  };
+  const run=await f.plugin.generateDigest({mode:"ai",refresh:"none",folder:"Digests"});
+  assert.equal(run.stage,"complete");assert.equal(requests,1);
+  assert.match(f.files.get(run.path),/configured subscription/);
+});
+
+test("digest workflow runtime: idle schedule checks do not reset the last spending run",async()=>{
+  const f=fixture(1);await f.plugin.update();f.plugin.initializing=false;
+  const before=structuredClone(f.plugin.costs.run);
+  f.plugin.config.digestWorkflow={...f.plugin.digestWorkflowSettings,refresh:"none",schedule:{...f.plugin.digestWorkflowSettings.schedule,enabled:false}};
+  await f.plugin.checkDigestWorkflow();assert.deepEqual(f.plugin.costs.run,before);
+});

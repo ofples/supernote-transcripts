@@ -16,7 +16,7 @@ class ActivityModal extends Modal {
   private log!: HTMLElement;
   private issues!: HTMLElement;
 
-  constructor(app: Plugin["app"], private readonly controller: Controller, private readonly activity: ActivityLog, private readonly onIssue?: (issue: ActivityIssue) => void, private readonly openQueue?: () => void) {
+  constructor(app: Plugin["app"], private readonly controller: Controller, private readonly activity: ActivityLog, private readonly onIssue?: (issue: ActivityIssue) => void, private readonly openQueue?: () => void, private readonly openDigests?: () => void) {
     super(app);
     this.modalEl.addClass("st-activity-modal");
   }
@@ -33,6 +33,11 @@ class ActivityModal extends Modal {
       const queue = actions.createEl("button", { text: "Open Queue", cls: "st-button st-text-button" });
       queue.type = "button";
       queue.addEventListener("click", () => { this.close(); this.openQueue?.(); });
+    }
+    if (this.openDigests) {
+      const digests = actions.createEl("button", { text: "Open Digests", cls: "st-button st-text-button" });
+      digests.type = "button";
+      digests.addEventListener("click", () => { this.close(); this.openDigests?.(); });
     }
     const copy = actions.createEl("button", { text: "Copy log", cls: "st-button st-text-button" });
     copy.type = "button";
@@ -61,8 +66,9 @@ class ActivityModal extends Modal {
 
   private refresh() {
     const state = this.activity.update(this.controller.progress, this.controller.displayStore ?? this.controller.store);
-    this.status.textContent = state.status;
-    this.elapsed.textContent = state.phase === "Checking"
+    const digest = this.controller.digestWorkflowStatus;
+    this.status.textContent = digest?.running ? `Digest · ${digest.stage}` : state.status;
+    this.elapsed.textContent = digest?.running ? "Digest workflow is running. Open Digests to review its stage and recovery options." : state.phase === "Checking"
       ? `${state.checked}/${state.checkTotal} notebooks checked${state.outcome === "running" ? ` · ${formatElapsed(state.elapsedMs)}` : ""}`
       : state.outcome === "running"
         ? state.source ? `${state.source} · ${state.ready}/${state.total} pages ready · ${formatElapsed(state.elapsedMs)}` : `${state.status} · ${formatElapsed(state.elapsedMs)}`
@@ -72,7 +78,11 @@ class ActivityModal extends Modal {
               : state.phase === "Waiting" ? "Some work is still queued"
                 : "No notebook update is running";
     this.issues.empty();
-    if (state.issues.length) {
+    const digestIssues = (digest?.runs ?? []).flatMap(run => (run.issues ?? []).map(issue => ({
+      label: `Digest · ${run.range.from}${run.range.to !== run.range.from ? ` – ${run.range.to}` : ""}`,
+      nextAction: issue.message,
+    })));
+    if (state.issues.length || digest?.issue || digestIssues.length) {
       this.issues.createEl("h3", { text: "Needs attention" });
       for (const issue of state.issues) {
         const row = this.issues.createDiv({ cls: "st-activity-issue" });
@@ -85,6 +95,17 @@ class ActivityModal extends Modal {
             this.close();
             window.setTimeout(() => this.onIssue?.(issue), 0);
           });
+        }
+        row.createEl("p", { text: issue.nextAction, cls: "st-caption" });
+      }
+      const allDigestIssues = digest?.issue ? [{ label: "Digest workflow", nextAction: digest.issue }, ...digestIssues] : digestIssues;
+      for (const issue of allDigestIssues) {
+        const row = this.issues.createDiv({ cls: "st-activity-issue" });
+        const action = row.createEl(this.openDigests ? "button" : "div", { text: issue.label, cls: this.openDigests ? "st-button st-text-button" : "" });
+        if (this.openDigests) {
+          (action as HTMLButtonElement).type = "button";
+          action.setAttribute("aria-label", `${issue.label}: ${issue.nextAction}`);
+          action.addEventListener("click", () => { this.close(); this.openDigests?.(); });
         }
         row.createEl("p", { text: issue.nextAction, cls: "st-caption" });
       }
@@ -106,7 +127,7 @@ function formatElapsed(milliseconds: number): string {
   return minutes ? `${minutes}m ${String(seconds % 60).padStart(2, "0")}s` : `${seconds}s`;
 }
 
-export function installActivityPanel(plugin: Plugin, controller: Controller, onIssue?: (issue: ActivityIssue) => void, openQueue?: () => void) {
+export function installActivityPanel(plugin: Plugin, controller: Controller, onIssue?: (issue: ActivityIssue) => void, openQueue?: () => void, openDigests?: () => void) {
   if (controller.platform !== "desktop") return;
   const item = plugin.addStatusBarItem();
   item.addClass("st-activity-statusbar");
@@ -121,17 +142,27 @@ export function installActivityPanel(plugin: Plugin, controller: Controller, onI
   let modal: ActivityModal | undefined;
   const refresh = () => {
     const state = activity.update(controller.progress, controller.displayStore ?? controller.store);
-    label.textContent = `Transcripts · ${state.status}`;
-    item.setAttribute("aria-label", `Transcript activity: ${state.status}`);
+    const digest = controller.digestWorkflowStatus;
+    const digestNeedsAttention = !!digest?.issue;
+    const digestActive = !!digest?.running;
+    const status = digestActive ? `Digest · ${digest.stage}` : digestNeedsAttention ? "Digest · Needs attention" : state.status;
+    label.textContent = `${digestActive || digestNeedsAttention ? "Digests" : "Transcripts"} · ${status}`;
+    item.classList.toggle("st-needs-attention", digestNeedsAttention);
+    item.setAttribute("aria-label", `Transcript activity: ${status}`);
   };
   const open = () => {
     if (modal?.modalEl.isConnected) return;
-    modal = new ActivityModal(plugin.app, controller, activity, onIssue, openQueue);
+    modal = new ActivityModal(plugin.app, controller, activity, onIssue, openQueue, openDigests);
     modal.open();
   };
-  item.addEventListener("click", open);
+  const openStatus = () => {
+    const digest = controller.digestWorkflowStatus;
+    if ((digest?.running || digest?.issue) && openDigests) openDigests();
+    else open();
+  };
+  item.addEventListener("click", openStatus);
   item.addEventListener("keydown", event => {
-    if (event.key === "Enter" || event.key === " ") { event.preventDefault(); open(); }
+    if (event.key === "Enter" || event.key === " ") { event.preventDefault(); openStatus(); }
   });
   const off = controller.subscribe(refresh);
   refresh();

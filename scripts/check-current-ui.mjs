@@ -538,7 +538,7 @@ async function inspectViewport(platform, viewport, label) {
   await root.locator(".st-settings-section").first().waitFor();
   await assertLayout("Settings");
   const settingsTabs = root.getByRole("tablist", { name: "Settings sections" });
-  check((await settingsTabs.getByRole("tab").allTextContents()).join("|") === "Connection|Recognition|Updates|Storage", `${label}: settings tabs are missing or out of order`);
+  check((await settingsTabs.getByRole("tab").allTextContents()).join("|") === "Connection|Recognition|Automation (Updates)|Storage", `${label}: settings tabs are missing or out of order`);
   check(await settingsTabs.getByRole("tab", { name: "Connection" }).getAttribute("aria-selected") === "true", `${label}: settings did not open on Connection`);
   await settingsTabs.getByRole("tab", { name: "Connection" }).focus();
   await page.keyboard.press("ArrowRight");
@@ -599,7 +599,7 @@ async function inspectViewport(platform, viewport, label) {
   check(await root.getByLabel("Support folder", { exact: true }).inputValue() === "Reference", `${label}: choosing a support folder did not update the draft`);
   await root.getByLabel("Hide support folder in File Explorer", { exact: true }).uncheck();
   await root.getByLabel("Exclude support files from Search and Quick Switcher", { exact: true }).uncheck();
-  await activeTabs.getByRole("tab", { name: "Updates" }).click();
+  await activeTabs.getByRole("tab", { name: "Automation (Updates)" }).click();
   const automaticChecks = root.locator(".st-automatic-check-control").first();
   const automaticLabels = await automaticChecks.locator(".st-settings-choices label").allTextContents();
   check(automaticLabels.join("|") === "New pages|Recent edits|All changes", `${label}: automatic check choices are missing or out of order: ${JSON.stringify(automaticLabels)}`);
@@ -619,14 +619,14 @@ async function inspectViewport(platform, viewport, label) {
   check(await globalRecentCount.isHidden() && await automaticChecks.locator(".st-automatic-check-count-field").isHidden() && await automaticChecks.locator(".st-automatic-check-summary").innerText().then((text) => /all page content/i.test(text)), `${label}: All changes did not hide the count row or update its summary`);
   await activeTabs.getByRole("tab", { name: "Storage" }).click();
   check(await root.getByLabel("Support folder", { exact: true }).inputValue() === "Reference" && !(await root.getByLabel("Hide support folder in File Explorer", { exact: true }).isChecked()) && !(await root.getByLabel("Exclude support files from Search and Quick Switcher", { exact: true }).isChecked()), `${label}: changing settings tabs discarded the storage draft`);
-  await activeTabs.getByRole("tab", { name: "Updates" }).click();
+  await activeTabs.getByRole("tab", { name: "Automation (Updates)" }).click();
   const autoHelpButton = automaticChecks.getByRole("button", { name: "Help: Automatic checks", exact: true });
   await autoHelpButton.click();
   check(await root.locator(`#${await autoHelpButton.getAttribute("aria-controls")}`).innerText().then((text) => /older pages/i.test(text) && /ambiguous/i.test(text) && /Manual Update/i.test(text)), `${label}: automatic check help omits limits or manual fallback`);
   await root.getByRole("button", { name: "Cancel", exact: true }).click();
   check(await page.evaluate(() => { const c = window.__streamlinedFixture.controller; return !c.config.automaticCheck && !c.config.automaticCheckRecentPages && !c.config.supportFolder && c.storagePreferences().hideInExplorer && c.storagePreferences().excludeFromSearch && c.actionCounters.saveConfig === 0 && c.actionCounters.setStoragePreferences === 0; }), `${label}: cancelling settings changed saved defaults, storage preferences, or config`);
   await root.getByRole("button", { name: "Settings", exact: true }).click();
-  await root.getByRole("tab", { name: "Updates" }).click();
+  await root.getByRole("tab", { name: "Automation (Updates)" }).click();
   const saveChecks = root.locator(".st-automatic-check-control").first();
   await saveChecks.getByRole("radio", { name: "Recent edits", exact: true }).check();
   await saveChecks.locator(".st-automatic-check-recent-pages").fill("8");
@@ -641,14 +641,14 @@ async function inspectViewport(platform, viewport, label) {
   await page.evaluate(() => { window.__streamlinedFixture.controller.actionCounters.saveConfig = 0; });
   await page.evaluate(() => { window.__streamlinedFixture.controller.actionCounters.setStoragePreferences = 0; });
   await root.getByRole("button", { name: "Settings", exact: true }).click();
-  await root.getByRole("tab", { name: "Updates" }).click();
+  await root.getByRole("tab", { name: "Automation (Updates)" }).click();
   check(await recentEdits.isChecked() && await automaticChecks.locator(".st-automatic-check-recent-pages").inputValue() === "8", `${label}: saved automatic check defaults did not reload in settings`);
   const advancedUpdates = root.locator(".st-advanced-updates");
   check(await advancedUpdates.locator("input").first().isHidden(), `${label}: advanced update settings are open by default`);
   await advancedUpdates.locator("summary").click();
   if (platform === "desktop" || platform === "nomad") {
     for (const fieldName of ["API key", "Simultaneous requests", "Check interval (minutes)"]) {
-      await root.getByRole("tab", { name: fieldName === "API key" ? "Connection" : "Updates" }).click();
+      await root.getByRole("tab", { name: fieldName === "API key" ? "Connection" : "Automation (Updates)" }).click();
       const fieldInput = root.getByLabel(fieldName, { exact: true });
       const geometry = await fieldInput.evaluate((element) => {
         const field = element.closest(".st-setting-row");

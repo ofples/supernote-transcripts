@@ -61,6 +61,7 @@
   outline: 2px solid var(--interactive-accent);
   outline-offset: 2px;
 }
+.st-activity-statusbar.st-needs-attention { color: var(--text-warning, var(--text-error, var(--text-normal))); }
 .modal.st-activity-modal {
   width: min(34rem, calc(100vw - 2rem));
   max-width: calc(100vw - 2rem);
@@ -3609,7 +3610,7 @@
 /* Sources and Queue share the same list and navigation geometry. */
 .st-fullscreen-modal.st-workflow-screen .st-desktop-tabs {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   width: 100%;
   gap: 0;
   margin: 0 0 12px;
@@ -4390,6 +4391,92 @@
   width: 6rem;
   justify-self: start;
 }
+.st-fullscreen-modal .st-digest-screen {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr));
+  align-items: start;
+  gap: 14px;
+}
+.st-fullscreen-modal .st-digest-screen > .st-desktop-tabs,
+.st-fullscreen-modal .st-digest-screen > .st-digest-live,
+.st-fullscreen-modal .st-digest-screen > .st-digest-history-card { grid-column: 1 / -1; }
+.st-fullscreen-modal .st-digest-screen > .st-configuration-card {
+  min-width: 0;
+  margin: 0;
+  padding: 14px;
+  border: 1px solid var(--st-config-border, var(--background-modifier-border));
+  border-radius: 8px;
+  background: var(--st-config-surface, var(--background-primary));
+}
+.st-fullscreen-modal .st-digest-screen .st-section-heading { margin: 0 0 8px; }
+.st-fullscreen-modal .st-digest-screen .st-caption { margin: 4px 0 10px; }
+.st-fullscreen-modal .st-digest-field { display: grid; gap: 5px; min-width: 0; margin: 10px 0; }
+.st-fullscreen-modal .st-digest-field-label { margin: 0; color: var(--text-normal); font-size: 13px; }
+.st-fullscreen-modal .st-digest-field-description { margin: 0; }
+.st-fullscreen-modal .st-digest-field > .st-digest-input { width: 100%; min-width: 0; }
+.st-fullscreen-modal .st-digest-date-range[hidden] { display: none !important; }
+.st-fullscreen-modal .st-digest-date-range { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 12px; }
+.st-fullscreen-modal .st-digest-date-range .st-digest-field { margin-block: 4px; }
+.st-fullscreen-modal .st-digest-prompt-actions,
+.st-fullscreen-modal .st-digest-source-actions,
+.st-fullscreen-modal .st-digest-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.st-fullscreen-modal .st-digest-prompt-actions { margin-top: 4px; }
+.st-fullscreen-modal .st-digest-folder-controls { width: 100%; }
+.st-fullscreen-modal .st-digest-folder-controls > button { min-height: var(--st-control-height, 36px); }
+.st-fullscreen-modal .st-digest-sources,
+.st-fullscreen-modal .st-digest-weekdays { min-width: 0; margin: 12px 0; padding: 10px 12px; border: 1px solid var(--background-modifier-border); border-radius: 8px; }
+.st-fullscreen-modal .st-digest-legend { padding-inline: 4px; color: var(--text-muted); font-size: 12px; }
+.st-fullscreen-modal .st-digest-source-list { display: grid; gap: 2px; margin-top: 6px; }
+.st-fullscreen-modal .st-digest-source-option,
+.st-fullscreen-modal .st-digest-check-label { display: flex; align-items: center; gap: 9px; min-height: var(--st-control-height, 36px); margin: 0; overflow-wrap: anywhere; }
+.st-fullscreen-modal .st-digest-source-option input,
+.st-fullscreen-modal .st-digest-check-label input,
+.st-fullscreen-modal .st-digest-day input { flex: 0 0 auto; width: 18px; height: 18px; min-height: 18px; margin: 0; accent-color: var(--interactive-accent); }
+.st-fullscreen-modal .st-digest-schedule-editor { min-width: 0; margin: 0; padding: 0; border: 0; }
+.st-fullscreen-modal .st-digest-schedule-editor > .st-subsection-heading { margin: 0 0 8px; }
+.st-fullscreen-modal .st-digest-schedule-enable {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: var(--st-control-height, 36px);
+  margin: 0 0 8px;
+}
+.st-fullscreen-modal .st-digest-schedule-enable > input[type="checkbox"] {
+  flex: 0 0 18px;
+  width: 18px;
+  height: 18px;
+  min-height: 18px;
+  margin: 0;
+}
+.st-fullscreen-modal .st-digest-schedule-enable > label {
+  min-height: var(--st-control-height, 36px);
+  margin: 0;
+}
+.st-fullscreen-modal .st-digest-timing { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 12px; }
+.st-fullscreen-modal .st-form-layout .st-digest-timing .st-digest-field > input[type="number"] {
+  width: 6rem;
+  max-width: 6rem;
+  justify-self: start;
+}
+.st-fullscreen-modal .st-digest-day-list { display: flex; flex-wrap: wrap; gap: 6px; }
+.st-fullscreen-modal .st-digest-day { display: inline-flex; align-items: center; gap: 5px; min-height: var(--st-control-height, 36px); padding: 4px 7px; border-radius: 6px; background: var(--background-secondary); }
+.st-fullscreen-modal .st-digest-schedule-sequence { margin-block: 6px 12px; }
+.st-fullscreen-modal .st-digest-weekday-error { margin: 4px 0; }
+.st-fullscreen-modal .st-digest-time-error { margin: 0; font-size: 12px; }
+.st-fullscreen-modal .st-digest-refresh-reason[hidden],
+.st-fullscreen-modal .st-digest-time-error[hidden] { display: none !important; }
+.st-fullscreen-modal .st-digest-live:empty { display: none; }
+.st-fullscreen-modal .st-digest-history { display: grid; gap: 8px; }
+.st-fullscreen-modal .st-digest-run { min-width: 0; padding: 10px 0; border-top: 1px solid var(--background-modifier-border); }
+.st-fullscreen-modal .st-digest-run-title,
+.st-fullscreen-modal .st-digest-run-path { overflow-wrap: anywhere; }
+.st-fullscreen-modal .st-digest-run-warning-block { margin: 8px 0; padding: 8px 10px; border-inline-start: 3px solid var(--text-warning, var(--interactive-accent)); background: var(--background-secondary); }
+.st-fullscreen-modal .st-digest-run-warning-title { color: var(--text-warning, var(--text-normal)); }
+.st-fullscreen-modal .st-digest-run-warnings { margin: 4px 0 0; padding-inline-start: 20px; }
+.st-fullscreen-modal .st-digest-run-warnings li { overflow-wrap: anywhere; }
+.st-fullscreen-modal .st-digest-run-issues { margin: 6px 0; padding-inline-start: 22px; }
+.st-fullscreen-modal .st-digest-run-issues li { overflow-wrap: anywhere; }
+.st-fullscreen-modal .st-digest-run > .st-button { margin: 4px 6px 0 0; }
 .st-fullscreen-modal:not(.st-desktop) {
   --st-control-height: 44px;
   --st-config-inset: 12px;

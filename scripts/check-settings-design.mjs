@@ -118,10 +118,10 @@ try {
     await root.locator('button[aria-label="Settings"]').click();
     await root.locator("h1").waitFor();
     await inspect("settings-connection");
-    for (const tab of ["Recognition", "Updates", "Storage"]) {
+    for (const tab of ["Recognition", "Automation (Updates)", "Storage"]) {
       await root.getByRole("tab", { name: tab, exact: true }).click();
       await inspect(`settings-${tab.toLowerCase()}`);
-      if (tab === "Updates") {
+      if (tab === "Automation (Updates)") {
         await root.locator(".st-advanced-updates > summary").click();
         await inspect("settings-advanced-updates");
       }

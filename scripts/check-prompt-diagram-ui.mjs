@@ -163,6 +163,11 @@ try {
     }
     const promptRows = await library.locator(".st-prompt-file-row").allTextContents();
     assert(promptRows.length >= 1 && promptRows.every((text) => /recognition/i.test(text)), `prompt scope list was not filtered at ${size.width}px`);
+    await library.getByRole("tab", { name: "Digest", exact: true }).click();
+    const digestPromptRows = await library.locator(".st-prompt-file-row").allTextContents();
+    assert(digestPromptRows.some((text) => text.includes("Fixture digest")), `Digest prompt scope is missing at ${size.width}px`);
+    assert(digestPromptRows.every((text) => /digest/i.test(text)), `Digest prompt list contains another scope at ${size.width}px`);
+    await library.getByRole("tab", { name: "Recognition", exact: true }).click();
     const libraryGeometry = await settings.evaluate((element) => ({
       overflow: element.scrollWidth > element.clientWidth + 1,
       footerVisible: element.querySelector(".st-prompt-footer")?.getBoundingClientRect().bottom <= window.innerHeight + 1,

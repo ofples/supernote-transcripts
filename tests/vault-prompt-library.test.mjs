@@ -79,6 +79,44 @@ test("repeat create chooses a new Markdown filename and preserves frontmatter sc
   assert.equal(f.files.get("_supernote/Prompts/New cleanup prompt.md"),"");
 });
 
+test("Digest prompt creation uses a faithful, source-grounded default and remaps its global binding", async () => {
+  const f = fixture();
+  const created = await f.library.create("digest");
+  assert.equal(created.path, "_supernote/Prompts/New digest prompt.md");
+  const saved = await f.library.resolve(created, "digest");
+  assert.equal(saved.scope, "digest");
+  assert.match(saved.text, /supplied transcript excerpts/);
+  assert.match(saved.text, /Do not add facts/);
+  assert.match(saved.text, /source link supplied by the app/);
+  await f.library.choose("digest", created.path);
+  assert.equal(f.config.promptFiles.digest.path, created.path);
+  f.config.digestWorkflow = { promptFile: { ...created } };
+  f.config.sharedPreferencesBaseline = { promptFiles: { digest: { ...created } } };
+  const baselineBeforeMove = structuredClone(f.config.sharedPreferencesBaseline);
+  await assert.rejects(f.library.choose("digest", created.path, "source"), /global/i);
+  await f.library.moveLibrary("_supernote/Prompt Library");
+  assert.equal(f.config.promptFiles.digest.path, "_supernote/Prompt Library/New digest prompt.md");
+  assert.equal(f.config.digestWorkflow.promptFile.path, "_supernote/Prompt Library/New digest prompt.md");
+  assert.equal(f.config.digestWorkflow.promptFile.id, created.id);
+  assert.deepEqual(f.config.sharedPreferencesBaseline, baselineBeforeMove, "the previously agreed baseline stays unchanged when a mutable reference moves");
+  assert.match(f.files.get(f.config.promptFiles.digest.path), /kind: digest/);
+});
+
+test("Digest prompt availability does not create or alter the three existing prompt defaults", async () => {
+  const f = fixture();
+  f.config.promptFiles = {
+    recognition: { path: "_supernote/Prompts/Recognition.md", id: "recognition-id" },
+    cleanup: { path: "_supernote/Prompts/Cleanup.md", id: "cleanup-id" },
+    diagram: { path: "_supernote/Prompts/Diagram.md", id: "diagram-id" },
+  };
+  const before = structuredClone(f.config.promptFiles);
+  await f.library.getSnapshot();
+  assert.deepEqual(f.config.promptFiles, before);
+  assert.equal(f.config.promptFiles.digest, undefined);
+  await f.library.create("digest");
+  assert.deepEqual({ ...f.config.promptFiles, digest: undefined }, { ...before, digest: undefined });
+});
+
 test("plain Markdown notes can be selected with a caller scope; marked notes enforce their scope", async () => {
   const f = fixture();
   f.files.set("Reference notes/cleanup.md", "Fix punctuation only.\nKeep all quotations.");
@@ -107,6 +145,8 @@ test("failed settings save rolls back folder move and all mutable references", a
   const f = fixture({ failSave: true });
   f.files.set("_supernote/Prompts/Global.md", "---\nsupernote_prompt: 1\nkind: recognition\n---\nKeep me.");
   f.folders.add("_supernote/Prompts");
+  f.config.digestWorkflow = { promptFile: { path: "_supernote/Prompts/Global.md", id: "global" } };
+  f.config.sharedPreferencesBaseline = { promptFiles: { digest: { path: "_supernote/Prompts/Global.md", id: "global" } } };
   const before = structuredClone(f.config);
   await assert.rejects(f.library.moveLibrary("_supernote/Prompt Library"), /settings save failed/);
   assert.equal(f.library.folder, "_supernote/Prompts");

@@ -1,16 +1,16 @@
 /** File-backed prompt notes. All vault access is injected so this module never
  * depends on Obsidian, settings storage, or a recognition provider. */
-export type PromptFileKind = "recognition" | "cleanup" | "diagram";
-export type PromptFileScope = PromptFileKind;
-export type PromptScope = PromptFileKind;
+export type PromptFileScope = "recognition" | "cleanup" | "diagram";
+export type PromptFileKind = PromptFileScope | "digest";
+export type PromptScope = PromptFileScope;
 export interface PromptFileRef { path: string; id?: string }
 export interface PromptFileEntry { id?: string; path: string; name: string; scope: PromptFileKind; text: string; hash: string }
 export type ResolvedPromptFile = PromptFileEntry;
 export type PromptFile = PromptFileEntry;
 export interface PromptFilesPort {
-  getSnapshot(): Promise<{ folder: string; files: PromptFileEntry[]; allFiles?: Array<{ path: string; name: string }>; issues?:Array<{path:string;message:string}>; defaults: Partial<Record<PromptFileScope, PromptFileRef>> }>;
-  create(scope: PromptFileScope, name?: string): Promise<PromptFileRef>;
-  choose(scope: PromptFileScope, path: string, ruleId?: string): Promise<void>;
+  getSnapshot(): Promise<{ folder: string; files: PromptFileEntry[]; allFiles?: Array<{ path: string; name: string }>; issues?:Array<{path:string;message:string}>; defaults: Partial<Record<PromptFileKind, PromptFileRef>> }>;
+  create(scope: PromptFileKind, name?: string): Promise<PromptFileRef>;
+  choose(scope: PromptFileKind, path: string, ruleId?: string): Promise<void>;
   open(path: string): Promise<void>;
   moveLibrary(folder: string): Promise<void>;
 }
@@ -72,7 +72,7 @@ function splitMarkdown(raw: string, parseYaml: (yaml: string) => unknown): { met
 }
 
 function kind(value: unknown): PromptFileKind | undefined {
-  return value === "recognition" || value === "cleanup" || value === "diagram" ? value : undefined;
+  return value === "recognition" || value === "cleanup" || value === "diagram" || value === "digest" ? value : undefined;
 }
 function nameFor(path: string): string { return path.slice(path.lastIndexOf("/") + 1).replace(/\.md$/i, ""); }
 function frontmatter(kind: PromptFileKind, id: string): string { return `---\nsupernote_prompt: 1\nkind: ${kind}\nid: ${id}\n---\n`; }

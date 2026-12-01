@@ -160,3 +160,14 @@ test("malformed persisted retry intents are rejected before touching notes", asy
   await assert.rejects(() => runDailyDigest(f.args("2026-11-17T01:30:00.000Z")), /retry intent is invalid/);
   assert.equal(f.writes, 0);
 });
+
+test("migration retries only the legacy pending digest without starting a second catch-up schedule",async()=>{
+  const f=fixture();await enableDailyDigest({now:"2026-11-16T01:30:00.000Z",calendar,stateStore:f.store});
+  f.snapshots["2026-11-16"]=[snap("Transcripts/A.md","2026-11-16T04:00:00.000Z")];
+  f.snapshots["2026-11-17"]=[snap("Transcripts/B.md","2026-11-17T04:00:00.000Z")];
+  const create=f.notes.create;f.notes.create=async()=>{throw Error("disk unavailable");};
+  await runDailyDigest(f.args("2026-11-17T01:30:00.000Z"));assert.equal(f.state.pending.date,"2026-11-16");
+  f.notes.create=create;const result=await retryDailyDigest({...f.args("2026-11-19T01:30:00.000Z"),pendingOnly:true});
+  assert.equal(result.outcomes.length,1);assert.equal(result.outcomes[0].date,"2026-11-16");
+  assert.equal(f.files.size,1);assert.equal(f.state.processedThrough,"2026-11-16");
+});

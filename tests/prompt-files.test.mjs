@@ -44,6 +44,17 @@ test("creates canonical Markdown notes and resolves exact text snapshots", async
   await assert.rejects(library.create({ name: "My recognition", kind: "recognition", text }), /already exists/);
 });
 
+test("creates and resolves managed Digest prompts without altering their exact instruction text", async () => {
+  const { io, files } = vault();
+  const library = new PromptFiles(io, { id: () => "digest-prompt" });
+  const text = "Summarize only supplied excerpts. Preserve uncertainty and source links.";
+  const created = await library.create({ name: "Daily digest", kind: "digest", text });
+  assert.equal(created.scope, "digest");
+  assert.match(files.get(created.path), /kind: digest/);
+  assert.equal((await library.resolve(created, "digest")).text, text);
+  await assert.rejects(library.resolve(created, "recognition"), /different category/i);
+});
+
 test("keeps body bytes after injected YAML parsing and includes plain external Markdown", async () => {
   const body = " Preserve this  \r\n\r\n---not frontmatter---\r\n";
   const initial = { "_supernote/Prompts/managed.md": `---\r\nsupernote_prompt: 1\r\nkind: diagram\r\nlabels:\r\n  - one\r\n---\r\n${body}`, "Notes/plain.md": body };
@@ -59,6 +70,13 @@ test("keeps body bytes after injected YAML parsing and includes plain external M
   const external = await library.read("Notes/plain.md", "cleanup");
   assert.equal(external.scope, "cleanup");
   assert.equal(external.text, body);
+});
+
+test("indexes managed Digest notes as a distinct prompt kind", async () => {
+  const { io } = vault({ "_supernote/Prompts/Digest.md": "---\nsupernote_prompt: 1\nkind: digest\nid: daily-digest\n---\nUse only supplied excerpts." });
+  const [note] = await new PromptFiles(io).list("digest");
+  assert.equal(note.scope, "digest");
+  assert.equal(note.id, "daily-digest");
 });
 
 test("migration preserves each revision and retries without replacing existing notes", async () => {

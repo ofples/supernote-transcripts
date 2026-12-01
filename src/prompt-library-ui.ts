@@ -1,11 +1,11 @@
-import type { PromptFileEntry, PromptFileRef, PromptFilesPort, PromptFileScope } from "./prompt-files";
+import type { PromptFileEntry, PromptFileKind, PromptFileRef, PromptFilesPort } from "./prompt-files";
 
-const SCOPES: PromptFileScope[] = ["recognition", "cleanup", "diagram"];
-const LABELS: Record<PromptFileScope, string> = { recognition: "Recognition", cleanup: "Cleanup", diagram: "Diagram" };
+const SCOPES: PromptFileKind[] = ["recognition", "cleanup", "diagram", "digest"];
+const LABELS: Record<PromptFileKind, string> = { recognition: "Recognition", cleanup: "Cleanup", diagram: "Diagram", digest: "Digest" };
 
 /** Markdown-backed prompt library and the global prompt defaults. */
 export class PromptLibraryView {
-  private scope: PromptFileScope = "recognition";
+  private scope: PromptFileKind = "recognition";
   private snapshot?: Awaited<ReturnType<PromptFilesPort["getSnapshot"]>>;
   private busy = false;
   private message = "";

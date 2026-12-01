@@ -62,6 +62,16 @@ test("portable mirror sync carries strict source prompt and diagram bindings; ab
   await assert.rejects(f.catalog.save("source-3", "Bad", { ...portableMirror(), diagrams: { mode: "generate", prompt: { path: "C:/secret.md" } } }), /diagram settings/i);
 });
 
+test("shared global settings accept a Markdown Digest prompt while per-source bindings stay scoped", async () => {
+  const ref = { path: "_supernote/Prompts/Daily digest.md", id: "daily-digest" };
+  const f = catalogFixture();
+  await assert.rejects(f.catalog.save("source-digest", "Digest", { ...portableMirror(), promptFiles: { digest: ref } }), /prompt file bindings/i);
+
+  const local = { ...prefs(), promptFiles: { digest: ref } };
+  assert.deepEqual(portablePreferences(local).promptFiles, { digest: ref });
+  assert.throws(() => portablePreferences({ ...prefs(), promptFiles: { digest: { path: "../private.md" } } }), /prompt file bindings/i);
+});
+
 test("optional prompt bindings and diagrams participate in three-way source reconciliation", () => {
   const base = portableMirror(), local = portableMirror(), remote = portableMirror();
   base.promptFiles = bindings(); local.promptFiles = bindings("_supernote/Prompts/Local.md");

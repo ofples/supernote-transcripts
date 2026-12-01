@@ -1,9 +1,9 @@
 import type { Profile, SourceSelection, TranscriptionOptions } from "./types";
-import type { PromptFileRef, PromptFilesPort, PromptFileScope } from "./prompt-files";
+import type { PromptFileKind, PromptFileRef, PromptFilesPort } from "./prompt-files";
 
 export interface PromptFileSelectOptions {
   container: HTMLElement;
-  scope: PromptFileScope;
+  scope: PromptFileKind;
   port?: PromptFilesPort;
   value?: PromptFileRef;
   onChange: (value?: PromptFileRef) => void;

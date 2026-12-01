@@ -85,6 +85,7 @@ export function remapSupportReferences(config:ConfigV1,store:Store,from:string,t
   const globalDiagramChanged=!!config.diagrams?.prompt&&map(config.diagrams.prompt.path)!==config.diagrams.prompt.path;
   if(config.promptFiles!==undefined)config.promptFiles=remapBindings(config.promptFiles);
   if(config.diagrams!==undefined)config.diagrams=remapDiagrams(config.diagrams);
+  if(config.digestWorkflow?.promptFile)config.digestWorkflow.promptFile={...config.digestWorkflow.promptFile,path:map(config.digestWorkflow.promptFile.path)};
   if(globalBindingChanged||globalDiagramChanged)config.sharedPreferencesPending=true;
   for(const profile of config.profiles)profile.glossaries=profile.glossaries.map(map);
   for(const rule of config.rules){

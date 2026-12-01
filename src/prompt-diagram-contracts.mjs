@@ -9,9 +9,10 @@ export function validPromptFileRef(value) {
   return record(value) && ordinaryVaultPath(value.path) && /\.md$/i.test(value.path) &&
     (value.id === undefined || typeof value.id === "string" && /^[a-z0-9][a-z0-9_-]{0,127}$/i.test(value.id));
 }
-export function validPromptBindings(value) {
+export function validPromptBindings(value, allowDigest = false) {
+  const scopes = allowDigest ? ["recognition","cleanup","diagram","digest"] : ["recognition","cleanup","diagram"];
   return record(value) && Object.entries(value).every(([scope,ref]) =>
-    ["recognition","cleanup","diagram"].includes(scope) && validPromptFileRef(ref));
+    scopes.includes(scope) && validPromptFileRef(ref));
 }
 export function validPromptFileSnapshot(value) {
   return validPromptFileRef(value) && hash(value.hash) && typeof value.text === "string" &&

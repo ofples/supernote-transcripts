@@ -5,7 +5,7 @@ import { validateDestination } from "./reconcile.mjs";
 import { validateDigestCategoryName } from "./digest-preferences";
 import { sourceFormat } from "./source-formats.mjs";
 import { validPromptBindings, validDiagramSettings } from "./prompt-diagram-contracts.mjs";
-import type { PromptFileKind, PromptFileRef } from "./prompt-files";
+import type { PromptFileScope, PromptFileRef } from "./prompt-files";
 import type { DiagramSettings } from "./types";
 
 const HEADER = "<!-- nomad-transcripts-mirror-v1 -->\n```json\n";
@@ -25,7 +25,7 @@ export interface PortableMirror {
   /** Native category name is portable; device-local native row IDs are not. */
   digestCategoryName?: string;
   /** Portable vault note bindings; profile recipe text remains independent. */
-  promptFiles?: Partial<Record<PromptFileKind, PromptFileRef>>;
+  promptFiles?: Partial<Record<PromptFileScope, PromptFileRef>>;
   /** Source-specific diagram behavior and optional prompt note. */
   diagrams?: DiagramSettings;
 }

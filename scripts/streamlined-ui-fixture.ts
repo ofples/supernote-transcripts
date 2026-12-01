@@ -36,6 +36,7 @@ export default class StreamlinedUIFixture {
         recognition: { path: "_supernote/Prompts/Fixture recognition.md", id: "fixture-recognition" },
         cleanup: { path: "_supernote/Prompts/Fixture cleanup.md", id: "fixture-cleanup" },
         diagram: { path: "_supernote/Prompts/Fixture diagram.md", id: "fixture-diagram" },
+        digest: { path: "_supernote/Prompts/Fixture digest.md", id: "fixture-digest" },
       },
       diagrams: { mode: "generate", preferGenerated: true },
       diagramImage: { endpoint: "https://fixture.invalid/images", model: "fixture-image-model", dailyLimit: 3 },
@@ -109,11 +110,15 @@ export default class StreamlinedUIFixture {
         { id: "fixture-recognition", path: "_supernote/Prompts/Fixture recognition.md", name: "Fixture recognition", scope: "recognition", text: "Read handwriting accurately.", hash: "fixture-recognition-hash" },
         { id: "fixture-cleanup", path: "_supernote/Prompts/Fixture cleanup.md", name: "Fixture cleanup", scope: "cleanup", text: "Preserve original meaning.", hash: "fixture-cleanup-hash" },
         { id: "fixture-diagram", path: "_supernote/Prompts/Fixture diagram.md", name: "Fixture diagram", scope: "diagram", text: "Keep diagram labels legible.", hash: "fixture-diagram-hash" },
+        { id: "fixture-digest", path: "_supernote/Prompts/Fixture digest.md", name: "Fixture digest", scope: "digest", text: "Summarize only supplied excerpts and retain supplied source links.", hash: "fixture-digest-hash" },
+        { id: "fixture-digest-alternate", path: "Reference/Alternate digest.md", name: "Alternate digest", scope: "digest", text: "Synthetic alternate Digest instructions.", hash: "fixture-digest-alternate-hash" },
       ],
       allFiles: [
         { path: "_supernote/Prompts/Fixture recognition.md", name: "Fixture recognition" },
         { path: "_supernote/Prompts/Fixture cleanup.md", name: "Fixture cleanup" },
         { path: "_supernote/Prompts/Fixture diagram.md", name: "Fixture diagram" },
+        { path: "_supernote/Prompts/Fixture digest.md", name: "Fixture digest" },
+        { path: "Reference/Alternate digest.md", name: "Alternate digest" },
         { path: "Reference/Fixture glossary.md", name: "Fixture glossary" },
         { path: "Journal/Fixture glossary.md", name: "Fixture glossary" },
         { path: "Reference/Formatting conventions.md", name: "Formatting conventions" },
@@ -171,6 +176,9 @@ export default class StreamlinedUIFixture {
       pairSubscriptionDesktop: [] as { address: string; code: string }[],
       discoverSubscriptionDesktops: 0,
       setStoragePreferences: 0,
+      saveDigestWorkflowSettings: 0,
+      generateDigest: [] as any[],
+      retryDigestRun: [] as any[],
     };
     const actionOrder = () => [...store.queue].sort((a: any, b: any) => (b.priority ?? 0) - (a.priority ?? 0));
     const controller: any = {
@@ -191,6 +199,17 @@ export default class StreamlinedUIFixture {
       dailyDigestSettings: { enabled: true, folder: "Supernote Transcripts/Daily Digests", hour: 7 },
       dailyDigestStatus: { running: false, message: "Daily digest needs attention.", issue: "Previous digest could not be written." },
       async retryDailyDigest() { counters.retryDailyDigest = (counters.retryDailyDigest ?? 0) + 1; },
+      digestWorkflowSettings: {
+        mode: "ai", ruleIds: [], period: "yesterday", folder: "Daily Digests", refresh: "none",
+        schedule: { enabled: false, hour: 19, minute: 0, weekdays: [0, 1, 2, 3, 4, 5, 6], missed: "run" },
+      },
+      digestRefreshOptions: [
+        { value: "none", label: "No refresh", available: true },
+        { value: "local", label: "Refresh local files", available: true },
+        { value: "cloud", label: "Refresh cloud files", available: false, reason: "This Cloud Sync version has no safe download-only refresh hook. Sync separately, then use saved transcripts." },
+        { value: "wifi", label: "Refresh over Wi-Fi", available: false, reason: "This Cloud Sync version has no safe download-only refresh hook. Sync separately, then use saved transcripts." },
+      ],
+      digestWorkflowStatus: { running: false, runs: [] as any[] },
       subscriptionStatus: { connected: true, status: "Synthetic fixture account" },
       subscriptionPairing: undefined as undefined | { code: string; addresses: string[]; status: string; expiresAt: number },
       discoveryResults: [] as { address: string }[],
@@ -211,6 +230,29 @@ export default class StreamlinedUIFixture {
       setStoragePreferences: async (next: { hideInExplorer: boolean; excludeFromSearch: boolean }) => {
         counters.setStoragePreferences++;
         storagePrefs = copy(next);
+        emit();
+      },
+      saveDigestWorkflowSettings: async (next: any) => {
+        counters.saveDigestWorkflowSettings++;
+        counters.saveConfig++;
+        controller.digestWorkflowSettings = copy(next);
+        emit();
+      },
+      generateDigest: async (options: any) => {
+        counters.generateDigest.push(copy(options));
+        const now = new Date().toISOString();
+        const range = options.period === "custom"
+          ? { from: options.from, to: options.to }
+          : { from: "2026-11-29", to: "2026-11-29" };
+        const run = { id: `fixture-digest-${counters.generateDigest.length}`, settings: copy({ ...controller.digestWorkflowSettings, ...options }), range,
+          stage: "complete", createdAt: now, updatedAt: now, path: `${options.folder}/2026-11-29 Digest.md`, issues: [],
+          sourceCount: 1, hasGenerated: options.mode === "ai", warnings: ["Synthetic coverage warning."] };
+        controller.digestWorkflowStatus.runs.unshift(run);
+        emit();
+        return copy(run);
+      },
+      retryDigestRun: async (id: string, options: any = {}) => {
+        counters.retryDigestRun.push({ id, options: copy(options) });
         emit();
       },
       notify: emit,
