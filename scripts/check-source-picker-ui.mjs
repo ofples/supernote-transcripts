@@ -113,7 +113,7 @@ for (const platform of ["desktop", "nomad"]) {
   counters = await page.evaluate(() => window.__streamlinedFixture.controller.actionCounters);
   assert(counters.sourceRegistrations.at(-1).status === "overlap", `${platform}: overlapping selection was not routed through the existing rule`);
   assert(await root.locator(".st-source-title").innerText() === "Journal", `${platform}: overlap did not open the owning source configuration`);
-  const documentsChoice = root.getByRole("checkbox", { name: "Include PDFs and images", exact: true });
+  const documentsChoice = root.getByRole("checkbox", { name: "Include other file formats", exact: true });
   if (platform === "desktop") {
     assert(!await documentsChoice.isChecked(), "desktop: legacy folder silently opted into PDF/image processing");
     await documentsChoice.check();
@@ -315,6 +315,31 @@ for (const platform of ["desktop", "nomad"]) {
     assert(activityIssueNavigation, "desktop: Activity issue did not open its owning view");
   }
 
+  if(platform==="nomad"){
+    await page.evaluate(()=>{
+      const controller=window.__streamlinedFixture.controller;
+      controller.documentInputsAvailable=true;controller.aiEnabled=false;
+      controller.sourceFormat=path=>/\.note$/i.test(path)?"supernote":/\.pdf$/i.test(path)?"mobile-pdf":undefined;
+    });
+    assert(await page.evaluate(()=>window.__streamlinedFixture.commands.get("transcribe-selection").checkCallback(true)),"Nomad: a registered text input did not enable the picker while AI was off");
+    await openPickerAtNotes("transcribe-selection");
+    await root.getByRole("button",{name:"Open folder Extra"}).click();await waitList();
+    assert(await root.getByRole("button",{name:"Select file Daily.pdf",exact:true}).count()===1,"Nomad: picker ignored the registered format resolver");
+    const bounds=await root.locator(".st-browser-tools").evaluate(tools=>{
+      const area=tools.getBoundingClientRect(),run=tools.querySelector(".st-run-options > summary").getBoundingClientRect(),up=tools.querySelector(".st-browser-parent").getBoundingClientRect();
+      return [area,run,up].map(r=>({left:r.left,right:r.right,width:r.width}));
+    });
+    for(const control of bounds.slice(1))assert(control.left>=bounds[0].left-1&&control.right<=bounds[0].right+1,"Nomad: a picker control overflowed its toolbar");
+    await page.screenshot({path:join(screenshots,"nomad-extension-input-picker.png")});
+    await root.locator(".st-run-options > summary").click();
+    const overflow=await root.locator(".st-run-options").evaluate(options=>{
+      const area=options.getBoundingClientRect(),viewport=document.querySelector(".st-fullscreen-modal").getBoundingClientRect();
+      return area.left<viewport.left-1||area.right>viewport.right+1||[...options.querySelectorAll("input,select,textarea")].some(el=>{
+        const r=el.getBoundingClientRect();return r.width>0&&(r.left<area.left-1||r.right>area.right+1);
+      });
+    });
+    assert(!overflow,"Nomad: expanded run options overflowed the picker");
+  }
   assert(errors.length === 0, `${platform}: browser errors: ${errors.join("; ")}`);
   reports.push({ platform, foldersFirst: true, keyboardNavigation: true, emptyAndRetryStates: true, fileAndFolderRegistration: true, registrationDidNotStartRecognition: true, scopedTranscribe: true, runOptions: true, desktopFormatsAndAiOffPdf: platform === "desktop", androidOnlyNoteAndAiGate: platform === "nomad", publishedOneTimeResult: true, cleanupAndReRecognition: true, desktopExplorerFileAndFolderPaths: platform === "desktop", activitySourceAndOneTimeIssueNavigation: activityIssueNavigation });
   await browser.close();

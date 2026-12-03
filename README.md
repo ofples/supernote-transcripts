@@ -15,6 +15,7 @@ Version **0.18.0** is available as a prerelease. Download the manual-install ZIP
 - [0.18.0 release notes](release-notes/0.18.0.md)
 - [Contributing](CONTRIBUTING.md)
 - [Native Digest workflow](docs/native-digests.md): optional Android handoff from a selected Reader excerpt.
+- [Extension API](docs/extensions.md): trusted input and processing extensions for plugin developers.
 
 ## Important setup choices
 

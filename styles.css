@@ -3736,6 +3736,31 @@
   margin: 0;
 }
 .st-fullscreen-modal.st-workflow-screen .st-browser-tools > .st-browser-parent { margin: 0; }
+@media (max-width: 600px) {
+  .st-fullscreen-modal.st-workflow-screen .st-browser-tools {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: start;
+  }
+  .st-fullscreen-modal.st-workflow-screen .st-browser-tools > .st-browser-parent {
+    white-space: nowrap;
+  }
+  .st-fullscreen-modal.st-workflow-screen .st-browser-options {
+    min-width: 0;
+    width: 100%;
+    justify-content: flex-start;
+  }
+  .st-fullscreen-modal.st-workflow-screen .st-browser-options > details {
+    min-width: 0;
+    max-width: 100%;
+  }
+  .st-fullscreen-modal.st-workflow-screen .st-browser-options > details > summary {
+    white-space: nowrap;
+  }
+  .st-fullscreen-modal.st-workflow-screen .st-browser-options > details[open] {
+    grid-column: 1 / -1;
+  }
+}
 .st-fullscreen-modal.st-workflow-screen .st-browser-list {
   margin-top: 8px;
   border-inline: 0;

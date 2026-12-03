@@ -48,8 +48,10 @@ function fixture({ failSave = false } = {}) {
     for (const path of movedFolders) folders.add(destination + path.slice(from.length));
   } };
   const config = { promptFolder: "_supernote/Prompts", profiles: [], rules: [
-    { id: "source", promptFiles: { cleanup: { path: "_supernote/Prompts/Source.md" } } },
-  ], promptFiles: { recognition: { path: "_supernote/Prompts/Global.md" } } };
+    { id: "source", promptFiles: { cleanup: { path: "_supernote/Prompts/Source.md" } },
+      extensions: { "page-tool": { enabled: true, promptFile: { path: "_supernote/Prompts/Source extension.md", id: "source-extension" } } } },
+  ], promptFiles: { recognition: { path: "_supernote/Prompts/Global.md" } },
+    extensions: { "global-tool": { settings: { mode: "careful" }, promptFile: { path: "_supernote/Prompts/Global extension.md", id: "global-extension" } } } };
   const save = async () => { if (failSave) throw Error("settings save failed"); };
   const parseYaml = yaml => {
     const result = {};
@@ -137,6 +139,9 @@ test("move relocates the library and mutable global/source bindings while preser
   assert.equal(f.config.promptFolder, "_supernote/Prompt Library");
   assert.equal(f.config.promptFiles.recognition.path, "_supernote/Prompt Library/Global.md");
   assert.equal(f.config.rules[0].promptFiles.cleanup.path, "_supernote/Prompt Library/Source.md");
+  assert.equal(f.config.extensions["global-tool"].promptFile.path,"_supernote/Prompt Library/Global extension.md");
+  assert.equal(f.config.extensions["global-tool"].promptFile.id,"global-extension");
+  assert.equal(f.config.rules[0].extensions["page-tool"].promptFile.path,"_supernote/Prompt Library/Source extension.md");
   assert.match(f.files.get("_supernote/Prompt Library/Global.md"), /Global instructions\./);
   assert.equal(f.files.has("_supernote/Prompts/Global.md"), false);
 });
@@ -146,6 +151,8 @@ test("failed settings save rolls back folder move and all mutable references", a
   f.files.set("_supernote/Prompts/Global.md", "---\nsupernote_prompt: 1\nkind: recognition\n---\nKeep me.");
   f.folders.add("_supernote/Prompts");
   f.config.digestWorkflow = { promptFile: { path: "_supernote/Prompts/Global.md", id: "global" } };
+  f.config.extensions={"global-tool":{promptFile:{path:"_supernote/Prompts/Extension.md",id:"extension"}}};
+  f.config.rules[0].extensions={"source-tool":{promptFile:{path:"_supernote/Prompts/Source extension.md",id:"source-extension"}}};
   f.config.sharedPreferencesBaseline = { promptFiles: { digest: { path: "_supernote/Prompts/Global.md", id: "global" } } };
   const before = structuredClone(f.config);
   await assert.rejects(f.library.moveLibrary("_supernote/Prompt Library"), /settings save failed/);

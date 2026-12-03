@@ -279,7 +279,7 @@ An identical regenerated managed transcript can be recognized through existing o
 
 On desktop, **Add source** and **Transcribe file or folder** accept Supernote notebooks, PDFs, PNGs, JPEGs, and still WebP images. These PDF and image sources are desktop-only. Choose **Add source** to keep a source in the Update workflow. Choose **Transcribe file or folder** for a single run. The original stays read-only.
 
-Existing folder sources stay limited to Supernote notebooks after upgrading. To include desktop documents in one of those folders, open its source settings and turn on **Include PDFs and images**. New desktop folder sources enable this choice initially. Generated transcript attachments and support files are excluded from document scanning to prevent the plugin from processing its own output.
+Existing folder sources stay limited to Supernote notebooks after upgrading. To include documents supported by other registered input extensions, open its source settings and turn on **Include other file formats**. New desktop folder sources enable this choice initially. Generated transcript attachments and support files are excluded from document scanning to prevent the plugin from processing its own output.
 
 Selectable PDF text is extracted locally, including when AI recognition is off. Scanned PDF pages and images use your configured recognition provider when enabled. In a mixed PDF, pages with no selectable text stay queued until recognition is enabled. Encrypted PDFs need an unprotected copy. The reader limits PDFs to 256 MB and 2,000 pages, and images to 32 MB and 50 megapixels.
 

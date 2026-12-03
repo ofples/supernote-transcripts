@@ -80,7 +80,11 @@ test("catalog round-trips per-source automatic checks and leaves inherited field
 });
 test("catalog round-trips portable notebook identity mappings", async () => {
   const f = fixture(), input = portable();
-  input.notebookIds = { "One.note": "a".repeat(64), "Nested/Two.NOTE": "b".repeat(64) };
+  input.notebookIds = {
+    "One.note": "a".repeat(64),
+    "Nested/Two.NOTE": "b".repeat(64),
+    "Nested/Three.fixture": "c".repeat(64),
+  };
   await f.catalog.save("folder", "Folder", input);
   assert.deepEqual((await f.make().load("folder")).notebookIds, input.notebookIds);
   assert.deepEqual(parse([...f.files.values()][0]).notebookIds, input.notebookIds);

@@ -12,5 +12,12 @@ export function sourceFormat(path, platform = "desktop") {
 
 /** Keep legacy notebook paths and distinguish a PDF/image from a same-named notebook. */
 export function transcriptFilename(relative, format = sourceFormat(relative)) {
-  return format === "pdf" || format === "image" ? `${relative}.md` : relative.replace(/\.[^/.]+$/, "") + ".md";
+  return format === "supernote" ? relative.replace(/\.[^/.]+$/, "") + ".md" : `${relative}.md`;
+}
+
+/** Validate a relative document filename independently of installed readers. */
+export function isRelativeDocumentPath(path) {
+  return typeof path === "string" && !/^[a-z][a-z0-9+.-]*:/i.test(path) &&
+    !/[\\\u0000-\u001f]/.test(path) && path.split("/").every(part => part && part !== "." && part !== "..") &&
+    /\.[^/.]+$/.test(path);
 }

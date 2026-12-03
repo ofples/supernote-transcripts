@@ -18,6 +18,7 @@ Supernote Transcripts is an Obsidian plugin that reads notebook and document sou
 - Preserve durable state and compatibility: existing configuration, page identities and fingerprints, cached results, managed output, publication history, issue history, ledgers and drafts must not be silently discarded or regenerated. Additive or versioned migrations should be restart-safe and retain unrelated fields.
 - Preserve shared-settings semantics. Portable settings may include source choices and vault-relative paths, but credentials, tokens, device-local source paths, local run state and accounting remain local. Never put credentials or secrets in shared files, logs, fixtures or screenshots.
 - Preserve public callbacks and optional adapter contracts, including graceful fallback when an optional provider is missing or incompatible. Document any intentional contract change.
+- Keep the trusted extension boundary in the standalone public contract (`src/extension-api.ts`): extensions provide read-only input, page-scoped processing or copy-producing source processing; the host retains provider credentials, budgets, queueing and publication. See the [extension developer guide](docs/extensions.md) before changing this API.
 
 ## Tests and pull requests
 

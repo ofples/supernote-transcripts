@@ -200,6 +200,9 @@ const progressBar = (
 };
 
 export function installUI(plugin: Plugin, c: Controller) {
+  const sourceFormatFor = (path: string) => c.sourceFormat
+    ? c.sourceFormat(path)
+    : sourceFormat(path, c.platform);
   let active: MirrorsModal | undefined;
   const openMirrors = () => {
     if (!active) active = new MirrorsModal(plugin.app, c);
@@ -214,7 +217,7 @@ export function installUI(plugin: Plugin, c: Controller) {
     () => openMirrors().openDigests());
   const openSourcePicker = () => openMirrors().openSourcePicker();
   const openTranscribePicker = () => {
-    if (c.transcribeSelection && (c.platform === "desktop" || c.aiEnabled))
+    if (c.transcribeSelection && (c.platform === "desktop" || c.aiEnabled || c.documentInputsAvailable))
       openMirrors().openSourcePicker("transcribe");
   };
   const settings = new SettingsTab(plugin.app, plugin,
@@ -248,14 +251,14 @@ export function installUI(plugin: Plugin, c: Controller) {
       name: "Transcribe file or folder",
       callback: openTranscribePicker,
       checkCallback: (checking) => {
-        if (!c.transcribeSelection || (c.platform !== "desktop" && !c.aiEnabled)) return false;
+        if (!c.transcribeSelection || (c.platform !== "desktop" && !c.aiEnabled && !c.documentInputsAvailable)) return false;
         if (!checking) openTranscribePicker();
         return true;
       },
     });
     if (c.platform === "desktop") plugin.registerEvent(plugin.app.workspace.on("file-menu", (menu, file) => {
       const path = file.path;
-      const kind = Array.isArray((file as any).children) ? "folder" : sourceFormat(path, "desktop") ? "file" : undefined;
+      const kind = Array.isArray((file as any).children) ? "folder" : sourceFormatFor(path) ? "file" : undefined;
       const adapter = plugin.app.vault.adapter as any;
       if (!kind || !path || typeof adapter.getFullPath !== "function") return;
       menu.addItem((item) => item
@@ -573,6 +576,11 @@ class MirrorsModal extends Modal {
     this.modalEl.addClass("st-fullscreen-modal");
     this.modalEl.querySelector(".modal-close-button")?.remove();
     this.modalEl.querySelector(":scope > .modal-header-button")?.remove();
+  }
+  private sourceFormat(path: string) {
+    return this.c.sourceFormat
+      ? this.c.sourceFormat(path)
+      : sourceFormat(path, this.isDesktop() ? "desktop" : "nomad");
   }
   mountNativeSettings(host: HTMLElement, toolbar: HTMLElement) {
     this.nativeSettingsMounted = true;
@@ -3059,7 +3067,7 @@ class MirrorsModal extends Modal {
       el(notice, "strong", "Synced settings need review");
       el(notice, "p", "Close this form, then resolve the conflict on the source row. This keeps the current form draft intact.", "st-caption");
     }
-    const singleNotebookSource = !!sourceFormat(r.source, this.isDesktop() ? "desktop" : "nomad");
+    const singleNotebookSource = !!this.sourceFormat(r.source);
     const identity = el(root, "section", undefined, "st-source-identity");
     const icon = el(identity, "span", undefined, "st-source-icon");
     icon.setAttribute("aria-hidden", "true");
@@ -3143,12 +3151,12 @@ class MirrorsModal extends Modal {
         r.recursive,
         (v) => (r.recursive = v),
       );
-      if (this.isDesktop()) this.toggle(
+      if (this.isDesktop() || this.c.documentInputsAvailable) this.toggle(
         whatToMirror,
-        "Include PDFs and images",
+        "Include other file formats",
         r.includeDocuments === true,
         (value) => { if (value) r.includeDocuments = true; else delete r.includeDocuments; },
-        "Off keeps this folder limited to Supernote notebooks. Generated transcript attachments and support files are excluded.",
+        "Include files supported by installed input extensions. Off keeps this folder limited to Supernote notebooks.",
       );
       const selection = el(whatToMirror, "div", undefined, "st-selection-choice");
       el(selection, "p", "Included notebooks", "st-caption");
@@ -3738,8 +3746,8 @@ class MirrorsModal extends Modal {
       enabled: true,
       source: path,
       output: (this.c.config as typeof this.c.config & { defaultOutput?: string }).defaultOutput ?? TRANSCRIPTS_ROOT,
-      recursive: !sourceFormat(path, this.isDesktop() ? "desktop" : "nomad"),
-      ...(this.isDesktop() && !sourceFormat(path, "desktop") ? { includeDocuments: true } : {}),
+      recursive: !this.sourceFormat(path),
+      ...(this.isDesktop() && !this.sourceFormat(path) ? { includeDocuments: true } : {}),
       exclude: [],
       profileId: p.id,
     };
@@ -3793,8 +3801,8 @@ class MirrorsModal extends Modal {
         enabled: true,
         source,
         output: (this.c.config as typeof this.c.config & { defaultOutput?: string }).defaultOutput ?? TRANSCRIPTS_ROOT,
-        recursive: !sourceFormat(source, this.isDesktop() ? "desktop" : "nomad"),
-        ...(this.isDesktop() && !sourceFormat(source, "desktop") ? { includeDocuments: true } : {}),
+        recursive: !this.sourceFormat(source),
+        ...(this.isDesktop() && !this.sourceFormat(source) ? { includeDocuments: true } : {}),
         exclude: [],
         profileId: profile.id,
       };
@@ -3992,7 +4000,7 @@ class MirrorsModal extends Modal {
           this.render();
           return;
         }
-        if (sourceFormat(value, this.isDesktop() ? "desktop" : "nomad")) {
+        if (this.sourceFormat(value)) {
           if (this.browserFrom !== "edit") {
             try {
               this.browserSelection = { path: normalizeBrowserPath(value), kind: "file" };
@@ -4003,7 +4011,7 @@ class MirrorsModal extends Modal {
         } else this.browseTypedPath();
       }, "st-button st-text-button");
       const updatePathAction = () => {
-        const isNotebook = !!sourceFormat(this.sourcePathDraft.trim(), this.isDesktop() ? "desktop" : "nomad");
+        const isNotebook = !!this.sourceFormat(this.sourcePathDraft.trim());
         setText(
           pathAction,
           isNotebook
@@ -4132,7 +4140,7 @@ class MirrorsModal extends Modal {
             (typeof resolved !== "string" && typeof resolved.isFile === "function" && resolved.isFile());
           const entryType = basicType === "directory"
             ? basicType
-            : regularFile && sourceFormat(path, this.isDesktop() ? "desktop" : "nomad")
+            : regularFile && this.sourceFormat(path)
               ? "file"
               : undefined;
           if (!entryType) return null;
@@ -4540,7 +4548,7 @@ class MirrorsModal extends Modal {
   private browseTypedPath() {
     try {
       const path = normalizeBrowserPath(this.sourcePathDraft);
-      if (sourceFormat(path, this.isDesktop() ? "desktop" : "nomad")) {
+      if (this.sourceFormat(path)) {
         this.browserError = "This is a supported file. Use this path to select it.";
       } else {
         this.browserPath = path;
@@ -4568,8 +4576,7 @@ class MirrorsModal extends Modal {
     }
     if (this.browserFrom === "add") this.addSource(path);
     else if (this.editorRule) {
-      const platform = this.isDesktop() ? "desktop" : "nomad";
-      this.editorRule.recursive = sourceFormat(path, platform) ? false : sourceFormat(this.editorRule.source, platform) ? true : this.editorRule.recursive;
+      this.editorRule.recursive = this.sourceFormat(path) ? false : this.sourceFormat(this.editorRule.source) ? true : this.editorRule.recursive;
       this.editorRule.source = path;
       this.renderEditorScreen();
     }

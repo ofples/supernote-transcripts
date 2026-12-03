@@ -1,15 +1,9 @@
-export type AutomaticCheckMode = "new" | "recent" | "all";
+import type { AutomaticCheckMode, NotebookCheckOptions, SourceSelection, PageDescriptor, NotebookDescriptor, OpenNotebook, ReadOnlySource } from "./extension-api";
+export type { AutomaticCheckMode, NotebookCheckOptions, SourceSelection, PageDescriptor, NotebookDescriptor, OpenNotebook, ReadOnlySource } from "./extension-api";
 /** UI activity never carries full frozen note bodies or provider responses. */
 export type DigestWorkflowRunSummary = Omit<import("./digest-workflow").DigestWorkflowRun,"input"|"generated"> & {
   sourceCount: number; hasGenerated: boolean; warnings: string[];
 };
-export interface NotebookCheckOptions {
-  mode: AutomaticCheckMode;
-  recentPages: number;
-  previous: PageDescriptor[];
-  /** Previously discovered eligible pages awaiting completion of this policy. */
-  pendingPageIds?: string[];
-}
 export interface Profile {
   id: string;
   name: string;
@@ -25,6 +19,8 @@ export interface Profile {
   formattingGuide?: string;
 }
 export interface FolderRule {
+  /** Device-local extension overrides; shared source catalogs keep their v1 contract. */
+  extensions?: Record<string, import("./extension-api").ExtensionConfiguration>;
   promptFiles?: Partial<Record<import("./prompt-files").PromptFileScope, import("./prompt-files").PromptFileRef>>;
   diagrams?: DiagramSettings;
   id: string;
@@ -40,7 +36,7 @@ export interface FolderRule {
   source: string;
   output: string;
   recursive: boolean;
-  /** Opt in to PDF and image files inside a desktop folder source. */
+  /** Opt in to other registered input formats inside a folder source. */
   includeDocuments?: boolean;
   exclude: string[];
   profileId: string;
@@ -57,6 +53,7 @@ export interface FolderRule {
 }
 export interface ConfigV1 {
   version: 1;
+  extensions?: Record<string, import("./extension-api").ExtensionConfiguration>;
   promptFolder?: string;
   promptFiles?: Partial<Record<import("./prompt-files").PromptFileKind, import("./prompt-files").PromptFileRef>>;
   diagrams?: DiagramSettings;
@@ -95,10 +92,6 @@ export interface ConfigV1 {
   sharedPreferencesRevision?: string;
   sharedPreferencesAncestors?: string[];
   sharedPreferencesPending?: boolean;
-}
-export interface SourceSelection {
-  path: string;
-  kind: "file" | "folder";
 }
 export interface TranscriptionOptions {
   promptFile?: import("./prompt-files").PromptFileRef;
@@ -163,49 +156,6 @@ export interface SourceEntry {
   oneTime?: true;
   documentFormat?: string;
   run?: RecognitionRun;
-}
-export interface PageDescriptor {
-  id: string;
-  number: number;
-  fingerprint: string;
-}
-export interface NotebookDescriptor {
-  path: string;
-  revision: string;
-  pages: PageDescriptor[];
-  width: number;
-  height: number;
-  /** Native file identity, when present in the current .note header. */
-  fileId?: string;
-  /** Partial automatic inventories retain old fingerprints for unchecked pages. */
-  checkMode?: AutomaticCheckMode;
-  checkedPageIds?: string[];
-}
-export interface OpenNotebook {
-  descriptor: NotebookDescriptor;
-  render(pageNumber: number): Promise<string>;
-  /** Open an independent reader over the same verified index, when supported. */
-  fork?(): Promise<OpenNotebook>;
-  /** Read several verified bitmaps in one scan while preserving request order. */
-  renderMany?(pageNumbers: number[]): Promise<string[]>;
-  readOcr?(pageNumber: number): Promise<string | undefined>;
-  /** Authoritative selectable text from a file format, independent of recognition settings. */
-  readText?(pageNumber: number): Promise<string | undefined>;
-  /** Read OCR blocks for several pages through one verified source scan. */
-  readOcrMany?(pageNumbers: number[]): Promise<(string | undefined)[]>;
-  close(): void;
-}
-export interface ReadOnlySource {
-  supportsDocument?(path: string): boolean;
-  documentFormat?(path: string): string | undefined;
-  list(
-    folder: string,
-    recursive: boolean,
-    exclude: string[],
-  ): Promise<{ path: string; size: number; mtime: number }[]>;
-  revision(path: string): Promise<string>;
-  open(path: string, options?: NotebookCheckOptions): Promise<OpenNotebook>;
-  preview?(path: string, pageNumber: number): Promise<string>;
 }
 export type ItemStatus =
   | "queued"
@@ -390,6 +340,8 @@ export interface QueueEstimate {
   requests: number;
 }
 export interface Controller {
+  sourceFormat?(path:string):string|undefined;
+  readonly documentInputsAvailable?:boolean;
   readonly sharedSettingsIssues?: { ruleId: string; name: string; fields: string[]; reason: string }[];
   readonly globalPreferencesIssue?: { fields: string[]; reason: string };
   refreshSharedSettings?(): Promise<void>;

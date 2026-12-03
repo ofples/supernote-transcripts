@@ -96,6 +96,20 @@ test("PDF object references disambiguate identical page contents without weakeni
   }
 });
 
+test("a registered input format can resolve a page link and rejects an unavailable adapter", async () => {
+  const sourcePath = "C:/Reader/Forms.fixture";
+  const descriptors = [{ id: "fixture:1", number: 4, fingerprint: "fixture-page" }];
+  const f = fixture({ sourcePath, descriptors, extraState: { documentFormat: "fixture", publishedPages: descriptors } });
+  f.options.platform = "desktop";
+  f.options.reader.documentFormat = path => path === sourcePath ? "fixture" : undefined;
+  const request = { outputPath: output, pageId: "fixture:1", displayNumber: 1 };
+  assert.deepEqual(await resolveNotePage(request, f.options), { path: sourcePath, page: 4, pageId: "fixture:1" });
+  assert.equal(f.opened.closeCount, 1);
+  f.options.reader.documentFormat = () => undefined;
+  await assert.rejects(resolveNotePage(request, f.options), /format is unavailable/);
+  assert.equal(f.calls.open.length, 1);
+});
+
 test("removed ids, duplicate ids, and duplicate content identities fail closed", async () => {
   for (const descriptors of [
     [{ id: "native:other", number: 1, fingerprint: "x" }],

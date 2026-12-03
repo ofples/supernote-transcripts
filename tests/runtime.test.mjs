@@ -820,7 +820,7 @@ test("a second registered format uses the same durable queue, publication and re
   assert.equal(state.status, "current");
   assert.deepEqual(state.order, ["native:1", "native:2"]);
   assert.deepEqual(f.plugin.config.rules, []);
-  assert.equal(state.output, "Supernote Transcripts/lesson.md");
+  assert.equal(state.output, "Supernote Transcripts/lesson.fixture.md");
   const text = f.files.get(state.output);
   assert.match(text, /transcript-page:native%3A1[\s\S]+text 1[\s\S]+transcript-page:native%3A2[\s\S]+text 2/);
   assert.doesNotMatch(text, /supernote-page:|supernote-transcripts:\/\/open-note/);
@@ -5273,4 +5273,265 @@ test("digest workflow runtime: migrated legacy issues remain visible after resta
   assert.match(f.plugin.dailyDigestStatus.issue,/previous digest path/);
   assert.match(f.plugin.digestWorkflowStatus.issue,/previous digest path/);
   assert.equal(f.calls.length,0);
+});
+
+function sourceProcessorResponse(f,text){
+  globalThis.__response=async request=>{
+    const body=JSON.parse(request.body);f.calls.push(body);
+    return {status:200,json:{status:"completed",output:[{type:"message",content:[{type:"output_text",text}]}]}};
+  };
+}
+
+test("a source processor receives frozen source options and saves a verified Markdown copy",async()=>{
+  const f=await populatedCleanupFixture(2),state=f.plugin.store.notebooks[source];
+  const original=f.files.get(state.output),savedState=structuredClone(state),calls=f.calls.length;
+  const path="Mirror/Review/a.md";
+  const promptPath="_supernote/Prompts/Review.md";
+  f.plugin.config.promptFolder="_supernote/Prompts";
+  f.files.set(promptPath,promptNote(promptPath,"digest","Prepare a source review","source-review"));
+  const extensions=f.plugin.extensions;
+  let prepared;
+  extensions.register({kind:"source",id:"review",name:"Review",version:"1",output:"copy",defaults:{style:"brief",count:1},
+    prepare(context){
+      prepared=context;
+      assert.equal(context.source,source);assert.equal(context.format,"supernote");assert.equal(context.markdown,original);
+      assert.deepEqual(context.pages,state.desired);assert.ok(Object.isFrozen(context.pages[0]));
+      assert.deepEqual(context.settings,{style:"local",count:2});assert.ok(Object.isFrozen(context.settings));
+      assert.equal(context.prompt,"Prepare a source review");
+      return "Review every page";
+    },
+    process(context){
+      assert.equal(context.markdown,prepared.markdown);
+      assert.ok([...f.files].some(([path,text])=>path.endsWith("-source-result.md")&&text===context.text));
+      return `# Review\n\n${context.text}`;
+    },
+  });
+  await extensions.configure("review",{settings:{style:"global",count:10}});
+  await extensions.configure("review",{settings:{style:"local"}},f.plugin.config.rules[0].source);
+  sourceProcessorResponse(f,"The source contains two pages.");
+  await extensions.processSource("review",source,{copyPath:path,settings:{count:2},promptFile:{path:promptPath,id:"source-review"}});
+  assert.equal(f.calls.length,calls+1);
+  const request=f.calls.at(-1).input[0].content;
+  assert.equal(request.length,1);
+  assert.match(request[0].text,/Review every page/);
+  assert.match(request[0].text,/Prepare a source review/);
+  assert.ok(request[0].text.includes(JSON.stringify(original)));
+  assert.equal(f.files.get(path),"# Review\n\nThe source contains two pages.");
+  assert.equal(f.files.get(state.output),original);assert.deepEqual(state,savedState);
+  assert.ok(!f.plugin.store.history.some(path=>path.endsWith("-source-result.md")));
+});
+
+test("paid source processor output survives a failing transform without another request",async()=>{
+  const f=await populatedCleanupFixture(1),state=f.plugin.store.notebooks[source];
+  const destination="Mirror/Failed review.md",original=f.files.get(state.output),calls=f.calls.length;
+  f.plugin.extensions.register({kind:"source",id:"review",name:"Review",version:"1",output:"copy",
+    prepare:()=> "Prepare a source review",process(){throw Error("Review formatting failed.");},
+  });
+  sourceProcessorResponse(f,"Recover this paid review.");
+  await assert.rejects(f.plugin.extensions.processSource("review",source,{copyPath:destination}),/Review formatting failed.*paid processor result/);
+  assert.equal(f.calls.length,calls+1);
+  assert.equal(f.files.get(state.output),original);assert.equal(f.files.has(destination),false);
+  const recovery=f.plugin.store.history.find(path=>path.endsWith("-source-result.md"));
+  assert.ok(recovery);assert.equal(f.files.get(recovery),"Recover this paid review.");
+});
+
+test("removing a source processor during preparation prevents dispatch",async()=>{
+  const f=await populatedCleanupFixture(1),calls=f.calls.length;
+  const unregister=f.plugin.extensions.register({kind:"source",id:"review",name:"Review",version:"1",output:"copy",
+    prepare(){unregister();return "Prepare a source review";},
+  });
+  await assert.rejects(f.plugin.extensions.processSource("review",source),/extension review is unavailable/i);
+  assert.equal(f.calls.length,calls);
+});
+
+test("built-in source summary preserves a copy destination created during dispatch",async()=>{
+  const f=await populatedCleanupFixture(1),state=f.plugin.store.notebooks[source],calls=f.calls.length;
+  const original=f.files.get(state.output),destination="Mirror/Summary.md",summary="A brief summary.";
+  let reportDispatch,release;
+  const dispatched=new Promise(resolve=>{reportDispatch=resolve;});
+  const gate=new Promise(resolve=>{release=resolve;});
+  sourceProcessorResponse(f,summary);
+  const respond=globalThis.__response;
+  globalThis.__response=async request=>{
+    reportDispatch();
+    await gate;
+    return respond(request);
+  };
+  const run=f.plugin.extensions.processSource("summary",source,{copyPath:destination});
+  await Promise.race([dispatched,run]);
+  f.files.set(destination,"A concurrent edit");
+  release();
+  await assert.rejects(run,/destination appeared.*paid processor result/);
+  assert.equal(f.calls.length,calls+1);
+  assert.match(f.calls.at(-1).input[0].content[0].text,/Summarize this source in clear Markdown/);
+  assert.equal(f.files.get(destination),"A concurrent edit");
+  assert.equal(f.files.get(state.output),original);
+  const recovery=f.plugin.store.history.find(path=>path.endsWith("-source-result.md"));
+  assert.ok(recovery);assert.equal(f.files.get(recovery),summary);
+});
+
+test("pausing a source processor releases a pending prepare hook without dispatch",async()=>{
+  const f=await populatedCleanupFixture(1),calls=f.calls.length;
+  let reportStarted,hookSignal;
+  const started=new Promise(resolve=>{reportStarted=resolve;});
+  f.plugin.extensions.register({kind:"source",id:"review",name:"Review",version:"1",output:"copy",
+    prepare({signal}){
+      hookSignal=signal;
+      reportStarted();
+      return new Promise(()=>{});
+    },
+  });
+  const run=f.plugin.extensions.processSource("review",source);
+  await Promise.race([started,run]);
+  f.plugin.pause();
+  await assert.rejects(run,/source processing was cancelled/i);
+  assert.equal(hookSignal.aborted,true);
+  assert.equal(f.plugin.pageExtensionOperations.size,0);
+  assert.equal(f.calls.length,calls);
+});
+
+test("source processor reports unverified recovery storage after a paid response",async()=>{
+  const f=await populatedCleanupFixture(1),calls=f.calls.length;
+  const create=f.plugin.app.vault.create.bind(f.plugin.app.vault);
+  f.plugin.app.vault.create=async(path,text)=>{
+    if(path.endsWith("-source-result.md"))throw Error("Vault writes are unavailable");
+    return create(path,text);
+  };
+  sourceProcessorResponse(f,"Paid summary response.");
+  await assert.rejects(f.plugin.extensions.processSource("summary",source),/paid result, but recovery storage could not be verified/);
+  assert.equal(f.calls.length,calls+1);
+  assert.ok(!f.plugin.store.history.some(path=>path.endsWith("-source-result.md")));
+  assert.ok(!f.files.has("Mirror/a (summary).md"));
+});
+
+test("public page extensions compose instructions, settings and Markdown with versioned recipe reuse",async()=>{
+  const f=fixture(1);await f.plugin.onload();
+  const definition=version=>({id:"math-reading",version,name:"Math reading",kind:"page",defaults:{notation:"inline"},
+    prepare:context=>{assert(Object.isFrozen(context));assert(Object.isFrozen(context.page));return {instructions:`Typeset ${context.settings.notation} equations.`};},
+    process:({text})=>text.replace("text", "$x^2$"),
+  });
+  let unregister=f.plugin.extensions.register(definition("1"));
+  f.files.set("Prompts/math.md","Preserve uncertain symbols.");
+  await f.plugin.extensions.configure("math-reading",{enabled:true,settings:{notation:"global"}});
+  await f.plugin.extensions.configure("math-reading",{settings:{notation:"local"},promptFile:{path:"Prompts/math.md"}},f.plugin.config.rules[0].source);
+  assert.equal(f.calls.length,0);
+  await f.plugin.update();
+  const state=f.plugin.store.notebooks[source],firstRecipe=state.pages["native:1"].recipe;
+  assert.match(JSON.stringify(f.calls[0]),/Typeset local equations/);
+  assert.match(JSON.stringify(f.calls[0]),/Preserve uncertain symbols/);
+  assert.match(f.files.get(state.output),/\$x\^2\$/);
+  assert.equal(state.profileOutdated,false);
+  await f.plugin.update();assert.equal(f.calls.length,1);
+  unregister();unregister=f.plugin.extensions.register(definition("2"));
+  await f.plugin.update();assert.equal(f.calls.length,1);assert.equal(state.profileOutdated,true);
+  await f.plugin.reprocessPages(source,"",true);
+  assert.equal(f.calls.length,2);assert.notEqual(state.pages["native:1"].recipe,firstRecipe);
+  assert.equal(state.profileOutdated,false);unregister();
+});
+
+test("page processor failures retain paid output and do not commit a partial group or repeat recognition",async()=>{
+  const f=fixture(2);f.plugin.config.profiles[0].quality="balanced";await f.plugin.onload();
+  f.plugin.extensions.register({id:"math-reading",version:"1",name:"Math",kind:"page",enabledByDefault:true,defaults:{privateOption:"do-not-copy-options"},
+    process:({page,text})=>{if(page.number===2)throw Error("Typesetting failed");return text+" formatted";}});
+  await f.plugin.update();
+  const state=f.plugin.store.notebooks[source];
+  assert.equal(f.calls.length,1);assert.deepEqual(state.pages,{});
+  assert.equal(state.executionIssue.code,"extension_result_unpublished");
+  const path=f.plugin.store.history.find(path=>path.includes("page-extensions-response"));
+  assert(path);assert.match(f.files.get(path),/text 1/);assert.doesNotMatch(f.files.get(path),/do-not-copy-options/);
+  assert.match(state.error,/saved at/);
+  await f.plugin.update();assert.equal(f.calls.length,1);assert(f.files.has(path));
+});
+
+test("unregister during a paid page request preserves its response without publication",async()=>{
+  const f=fixture(1);await f.plugin.onload();
+  const unregister=f.plugin.extensions.register({id:"math-reading",version:"1",name:"Math",kind:"page",enabledByDefault:true,prepare:()=>({instructions:"Preserve equations"})});
+  const respond=globalThis.__response;globalThis.__response=async request=>{unregister();return respond(request);};
+  await f.plugin.update();
+  const state=f.plugin.store.notebooks[source];assert.equal(f.calls.length,1);assert.deepEqual(state.pages,{});
+  assert.equal(state.executionIssue.code,"extension_result_unpublished");
+  assert(f.plugin.store.history.some(path=>path.includes("page-extensions-response")));
+  assert(!f.files.get(state.output)?.includes("text 1"));
+});
+
+test("pausing an unresponsive page prepare hook cancels before provider admission",async()=>{
+  const f=fixture(1);await f.plugin.onload();let started;
+  const ready=new Promise(resolve=>{started=resolve;});
+  f.plugin.extensions.register({id:"math-reading",version:"1",name:"Math",kind:"page",enabledByDefault:true,prepare:()=>{started();return new Promise(()=>{});}});
+  const run=f.plugin.update();await ready;f.plugin.pause();await run;
+  assert.equal(f.calls.length,0);assert.equal(f.plugin.pageExtensionOperations.size,0);
+});
+
+test("page image replacement with diagram crops stops before dispatch",async()=>{
+  const f=fixture(1);await f.plugin.onload();f.plugin.config.diagrams={mode:"extract"};
+  f.plugin.extensions.register({id:"image-transform",version:"1",name:"Transform",kind:"page",enabledByDefault:true,
+    prepare:()=>({image:"data:image/png;base64,YWJj"})});
+  await f.plugin.update();assert.equal(f.calls.length,0);
+  assert.match(f.plugin.store.notebooks[source].pageIssues["native:1"].reason,/Image replacement cannot be combined with diagram crops/);
+});
+
+test("registered text input reaches the canonical queue, preview contract and settings invalidation without AI",async()=>{
+  const f=fixture(1);f.plugin.config.rules=[];
+  const path="/storage/emulated/0/Note/Field/lesson.fixture";
+  f.rename(path);globalThis.__runtimeInputFixtureReader=f.reader;
+  f.app.vault.adapter.fs={stat:async()=>({}),readdir:async()=>[],getUri:()=>"fixture"};
+  delete f.plugin.reader;
+  const fingerprint=await sharedHash("unchanged source bytes");
+  let selectedSettings;
+  const make=version=>({id:"fixture-input",version,name:"Fixture input",kind:"input",extensions:[".fixture"],platforms:["nomad"],preview:"none",content:"text",
+    defaults:{prefix:"First"},createReader:({settings})=>{selectedSettings=settings;return {
+      list:async()=>[{path,size:10,mtime:1}],revision:async()=>"r1",open:async()=>({
+        descriptor:{path,revision:"r1",pages:[{id:"fixture:1",number:1,fingerprint}],width:1,height:1},
+        render:async()=>{throw Error("No image");},readText:async()=>`${settings.prefix} content`,close(){},
+      }),
+    };}});
+  const unregister=f.plugin.extensions.register(make("1"));
+  await f.plugin.onload();f.plugin.aiEnabled=false;
+  await runSelected(f.plugin,{path,kind:"file"});
+  const state=f.plugin.store.notebooks[path],firstFingerprint=state.pages["fixture:1"].fingerprint;
+  assert.equal(state.documentFormat,"fixture-input");assert.equal(state.output,"Supernote Transcripts/lesson.fixture.md");
+  assert.match(f.files.get(state.output),/First content/);assert.equal(f.calls.length,0);
+  await assert.rejects(f.plugin.preview(path,1),/does not provide page previews/);
+  await assert.rejects(f.plugin.openNotebookPage(state.output,"fixture:1",1),/does not provide page previews/);
+  await f.plugin.extensions.configure("fixture-input",{settings:{prefix:"Second"}});
+  await runSelected(f.plugin,{path,kind:"file"});
+  assert.match(f.files.get(state.output),/Second content/);
+  assert.notEqual(state.pages["fixture:1"].fingerprint,firstFingerprint);assert.equal(selectedSettings.prefix,"Second");
+  assert.equal(state.profileOutdated,false);assert.equal(f.calls.length,0);
+  unregister();assert.equal(f.plugin.sourceFormat(path),undefined);
+  globalThis.__runtimeInputFixtureReader=undefined;
+});
+
+test("extension configuration cannot save after provider removal during prompt resolution",async()=>{
+  const f=fixture(1);await f.plugin.onload();
+  const unregister=f.plugin.extensions.register({id:"math-reading",version:"1",name:"Math",kind:"page",prepare:()=>({instructions:"Math"})});
+  f.plugin.promptFiles.resolve=async()=>{unregister();return {text:"A prompt"};};
+  await assert.rejects(f.plugin.extensions.configure("math-reading",{enabled:true,promptFile:{path:"Prompts/math.md"}}),/unavailable/);
+  assert.equal(f.plugin.config.extensions?.["math-reading"],undefined);assert.equal(f.calls.length,0);
+});
+
+test("queued extension configurations freeze caller values and serialize saves",async()=>{
+  const f=fixture(1);await f.plugin.onload();
+  f.plugin.extensions.register({id:"math-reading",version:"1",name:"Math",kind:"page",prepare:()=>({instructions:"Math"})});
+  let release,started;const gate=new Promise(resolve=>{release=resolve;}),ready=new Promise(resolve=>{started=resolve;});let saves=0;
+  f.plugin.saveConfig=async()=>{if(++saves===1){started();await gate;}};
+  const first=f.plugin.extensions.configure("math-reading",{enabled:true,settings:{style:"first"}});await ready;
+  const options={settings:{style:"second"}};
+  const second=f.plugin.extensions.configure("math-reading",options);options.settings.style="changed by caller";
+  assert.equal(saves,1);release();await Promise.all([first,second]);
+  assert.equal(saves,2);assert.equal(f.plugin.extensions.configuration("math-reading").settings.style,"second");
+});
+
+test("a registered diagram detector requests the host region protocol and attachment lifecycle",async()=>{
+  const f=fixture(1,{richVault:true});await f.plugin.onload();
+  f.plugin.cropDiagramImage=async()=>validDiagramCrop;
+  f.plugin.extensions.register({id:"custom-drawings",version:"1",name:"Custom drawings",kind:"page",enabledByDefault:true,
+    responseFeatures:["diagram-regions"],prepare:()=>({instructions:"Detect schematic drawings while preserving surrounding handwriting."})});
+  diagramResponse(f,{items:[{id:"d1",bounds:[0.1,0.1,0.4,0.4]}]});await f.plugin.update();
+  const page=f.plugin.store.notebooks[source].pages["native:1"],diagram=page.recognition.diagrams[0];
+  assert.match(JSON.stringify(f.calls[0]),/Detect schematic drawings/);
+  assert.match(JSON.stringify(f.calls[0]),/Diagram extraction protocol/);
+  assert(f.files.get(diagram.originalPath) instanceof Uint8Array);
+  assert.match(page.text,/Before !\[Diagram\]/);assert.doesNotMatch(page.text,/\{\{diagram:/);
+  assert.equal(f.plugin.config.diagrams,undefined);
 });

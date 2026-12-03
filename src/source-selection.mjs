@@ -24,12 +24,13 @@ import { sourceFormat, transcriptFilename } from "./source-formats.mjs";
  * @param {"desktop" | "nomad"} platform
  * @param {string} defaultOutput
  * @param {() => string} newId
+ * @param {(path: string) => boolean} [supportsDocument]
  * @returns {{status: import("./types").SourceRegistration["status"], rule: FolderRule}}
  */
-export function planSourceRegistration(selection, config, platform, defaultOutput, newId) {
+export function planSourceRegistration(selection, config, platform, defaultOutput, newId, supportsDocument = path => !!sourceFormat(path, platform)) {
   const source = validateSource(selection.path, platform);
   const kind = selection.kind;
-  if ((kind !== "file" && kind !== "folder") || (kind === "file" && !sourceFormat(source, platform)))
+  if ((kind !== "file" && kind !== "folder") || (kind === "file" && !supportsDocument(source)))
     throw Error("Choose a supported file or a folder.");
   const sourceKey = normalizeBrowserPath(source);
   const exact = config.rules.find(rule => {
@@ -37,7 +38,7 @@ export function planSourceRegistration(selection, config, platform, defaultOutpu
     catch { return rule.source === source; }
   });
   if (exact) return { status: "existing", rule: exact };
-  const owner = ruleFor(source, config.rules);
+  const owner = ruleFor(source, config.rules, supportsDocument);
   const child = kind === "folder" && config.rules.find(rule => rule.enabled && rule.source.startsWith(source + "/"));
   if (owner || child) return { status: "overlap", rule: owner || child };
   const profile = config.profiles.find(item => item.id === "general") ?? config.profiles[0];
@@ -54,7 +55,7 @@ export function planSourceRegistration(selection, config, platform, defaultOutpu
  * @param {FolderRule | undefined} rule
  */
 export function sourceIncluded(source, rule) {
-  if (!rule || !matchesRuleSource(source, rule) ||
+  if (!rule || !matchesRuleSource(source, rule, () => true) ||
       excluded(source, rule.source, rule.exclude)) return false;
   const relative = source.slice(rule.source.length + 1);
   return rule.recursive || source === rule.source || !relative.includes("/");
@@ -65,16 +66,17 @@ export function sourceIncluded(source, rule) {
  * @param {{source?: string, ruleId?: string}} target
  * @param {FolderRule[]} rules
  * @param {"desktop" | "nomad"} platform
+ * @param {(path: string) => boolean} [supportsDocument]
  * @returns {ConfiguredSourceScope}
  */
-export function configuredRecognitionScope(target, rules, platform) {
+export function configuredRecognitionScope(target, rules, platform, supportsDocument = path => !!sourceFormat(path, platform)) {
   const exact = typeof target?.source === "string";
   const folder = typeof target?.ruleId === "string";
   if (exact === folder) throw Error("Choose exactly one notebook or source folder.");
   if (exact) {
     const file = validateSource(target.source, platform);
-    if (!sourceFormat(file, platform)) throw Error("Choose a supported file for Recognize now.");
-    const rule = ruleFor(file, rules);
+    if (!supportsDocument(file)) throw Error("Choose a supported file for Recognize now.");
+    const rule = ruleFor(file, rules, supportsDocument);
     if (!rule || !sourceIncluded(file, rule))
       throw Error("This notebook is excluded from the current source selection.");
     return { rule, file };
@@ -99,9 +101,11 @@ export async function listConfiguredRecognition(scope, reader, currentRules, out
     : await reader.list(rule.source, rule.recursive, rule.exclude);
   const rules = currentRules();
   return listed.flatMap(item => {
-    const documentFormat = reader.documentFormat?.(item.path) ?? (/\.note$/i.test(item.path) ? "supernote" : undefined);
+    const documentFormat = reader.documentFormat
+      ? reader.documentFormat(item.path)
+      : (/\.note$/i.test(item.path) ? "supernote" : undefined);
     if (!documentFormat || (file && item.path !== file)) return [];
-    const owner = ruleFor(item.path, rules);
+    const owner = ruleFor(item.path, rules, () => true);
     if (owner?.id !== rule.id || !sourceIncluded(item.path, owner)) return [];
     return [{
       ...item,
@@ -114,9 +118,9 @@ export async function listConfiguredRecognition(scope, reader, currentRules, out
   });
 }
 
-/** @param {string} source @param {FolderRule[]} rules */
-export function hasConfiguredScope(source, rules) {
-  return rules.some(rule => matchesRuleSource(source, rule));
+/** @param {string} source @param {FolderRule[]} rules @param {(path: string) => boolean} [supportsDocument] */
+export function hasConfiguredScope(source, rules, supportsDocument) {
+  return rules.some(rule => matchesRuleSource(source, rule, supportsDocument));
 }
 
 /**
@@ -138,7 +142,7 @@ export async function listTranscriptionSelection(selection, options, ports) {
     if (JSON.stringify(ports.config().rules) !== rulesAtStart)
       throw Error("Source settings changed while checking this selection. Choose Transcribe again.");
   };
-  const scope = ruleFor(path, config.rules);
+  const scope = ruleFor(path, config.rules, isDocument);
   const recursive = !file && (options.recursive ?? scope?.recursive ?? false);
   const files = await ports.reader.list(path, recursive, []);
   checkRules();
@@ -150,9 +154,9 @@ export async function listTranscriptionSelection(selection, options, ports) {
     if (!isDocument(source) || (file ? source !== path : !source.startsWith(path + "/"))) continue;
     const relative = file ? source.split("/").pop() : source.slice(path.length + 1);
     if (!recursive && relative.includes("/")) continue;
-    const owner = ruleFor(source, config.rules);
-    if (!file && scope && !owner && !matchesRuleSource(source, scope)) continue;
-    if (owner ? !sourceIncluded(source, owner) : hasConfiguredScope(source, config.rules)) continue;
+    const owner = ruleFor(source, config.rules, isDocument);
+    if (!file && scope && !owner && !matchesRuleSource(source, scope, isDocument)) continue;
+    if (owner ? !sourceIncluded(source, owner) : hasConfiguredScope(source, config.rules, isDocument)) continue;
     const documentFormat = ports.reader.documentFormat?.(source);
     const saved = ports.notebook(source);
     const unboundOutput = `${options.output ?? config.defaultOutput ?? ports.defaultOutput}/${transcriptFilename(relative, documentFormat)}`;

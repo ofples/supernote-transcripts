@@ -50,7 +50,7 @@ export class VaultPromptLibrary implements PromptFilesPort {
     })().catch(error=>{this.migration=undefined;throw error;});
     return this.migration;
   }
-  async resolve(ref: PromptFileRef, scope: PromptFileKind): Promise<PromptFileEntry> {
+  async resolve(ref: PromptFileRef, scope?: PromptFileKind): Promise<PromptFileEntry> {
     if (!validPromptFileRef(ref)) throw Error("Choose a Markdown prompt note.");
     return this.backend().resolve(ref,scope);
   }
@@ -103,20 +103,24 @@ export class VaultPromptLibrary implements PromptFilesPort {
       const ref=config.promptFiles?.[scope];
       if(ref)config.promptFiles![scope]={...ref,path:replace(ref.path)};
     }
+    if(config.extensions)for(const [id,configuration] of Object.entries(config.extensions))if(configuration.promptFile)
+      config.extensions[id]={...configuration,promptFile:{...configuration.promptFile,path:replace(configuration.promptFile.path)}};
     const workflowPrompt=config.digestWorkflow?.promptFile;
     if(workflowPrompt)config.digestWorkflow!.promptFile={...workflowPrompt,path:replace(workflowPrompt.path)};
     for(const rule of config.rules)for(const scope of ["recognition","cleanup","diagram"] as const) {
       const ref=rule.promptFiles?.[scope];
       if(ref)rule.promptFiles![scope]={...ref,path:replace(ref.path)};
     }
+    for(const rule of config.rules)if(rule.extensions)for(const [id,configuration] of Object.entries(rule.extensions))if(configuration.promptFile)
+      rule.extensions[id]={...configuration,promptFile:{...configuration.promptFile,path:replace(configuration.promptFile.path)}};
     this.folder=replace(this.folder);
     if (this.config().promptFolder) this.config().promptFolder=replace(this.config().promptFolder!);
   }
   async handleRename(from: string,to: string) {
     if (this.moving) return;
-    const before=JSON.stringify([this.folder,this.config().promptFiles,this.config().digestWorkflow,this.config().rules.map(r=>r.promptFiles)]);
+    const before=JSON.stringify([this.folder,this.config().promptFiles,this.config().digestWorkflow,this.config().extensions,this.config().rules.map(r=>[r.promptFiles,r.extensions])]);
     this.remap(from,to);
-    if (before!==JSON.stringify([this.folder,this.config().promptFiles,this.config().rules.map(r=>r.promptFiles)])) await this.save();
+    if (before!==JSON.stringify([this.folder,this.config().promptFiles,this.config().digestWorkflow,this.config().extensions,this.config().rules.map(r=>[r.promptFiles,r.extensions])])) await this.save();
   }
   /** The support-storage transaction has already moved these files and saved
    * their configuration. Refresh this adapter without starting a second save. */
@@ -128,7 +132,7 @@ export class VaultPromptLibrary implements PromptFilesPort {
     const original=this.folder;
     if (folder.startsWith(original+"/")||original.startsWith(folder+"/")) throw Error("Choose a prompt folder outside the current library.");
     const before={folder:original,defaults:structuredClone(this.config().promptFiles),digestWorkflow:structuredClone(this.config().digestWorkflow),
-      sources:this.config().rules.map(r=>({id:r.id,refs:structuredClone(r.promptFiles)}))};
+      extensions:structuredClone(this.config().extensions),sources:this.config().rules.map(r=>({id:r.id,refs:structuredClone(r.promptFiles),extensions:structuredClone(r.extensions)}))};
     this.moving=true;
     let moved=false;
     const movedChildren:Array<{from:string;to:string}>=[];
@@ -167,7 +171,8 @@ export class VaultPromptLibrary implements PromptFilesPort {
       }
       this.folder=original;this.config().promptFolder=before.folder;this.config().promptFiles=before.defaults;
       this.config().digestWorkflow=before.digestWorkflow;
-      for(const rule of this.config().rules){const previous=before.sources.find(r=>r.id===rule.id);if(previous)rule.promptFiles=previous.refs;}
+      this.config().extensions=before.extensions;
+      for(const rule of this.config().rules){const previous=before.sources.find(r=>r.id===rule.id);if(previous){rule.promptFiles=previous.refs;rule.extensions=previous.extensions;}}
       throw error;
     } finally {this.moving=false;this.migration=undefined;}
   }

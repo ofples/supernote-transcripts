@@ -74,10 +74,16 @@ test("digest source snapshots accept valid escaped text without contradicting th
 
 test("moving support data remaps only the mutable digest prompt reference",()=>{
   const ref={path:"_supernote/Prompts/Evening.md",id:"evening"};
-  const config={profiles:[],rules:[],digestWorkflow:{promptFile:{...ref}},sharedPreferencesBaseline:{promptFiles:{digest:{...ref}}}};
-  const store={history:[],notebooks:{}};
+  const config={profiles:[],rules:[{id:"source",extensions:{processor:{promptFile:{path:"_supernote/Prompts/Source.md",id:"source"}}}}],
+    extensions:{processor:{promptFile:{...ref},settings:{mode:"local"}}},digestWorkflow:{promptFile:{...ref}},sharedPreferencesBaseline:{promptFiles:{digest:{...ref}}}};
+  const job={path:"_supernote/Prompts/Job snapshot.md",text:"frozen"};
+  const store={history:[],notebooks:{},diagramJobs:{one:{prompt:job}}};
   remapSupportReferences(config,store,"_supernote","Custom Support");
   assert.equal(config.digestWorkflow.promptFile.path,"Custom Support/Prompts/Evening.md");
   assert.equal(config.digestWorkflow.promptFile.id,"evening");
+  assert.equal(config.extensions.processor.promptFile.path,"Custom Support/Prompts/Evening.md");
+  assert.equal(config.rules[0].extensions.processor.promptFile.path,"Custom Support/Prompts/Source.md");
+  assert.deepEqual(config.extensions.processor.settings,{mode:"local"});
+  assert.deepEqual(store.diagramJobs.one.prompt,job,"frozen job prompt provenance stays unchanged");
   assert.deepEqual(config.sharedPreferencesBaseline.promptFiles.digest,ref);
 });

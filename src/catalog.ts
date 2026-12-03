@@ -3,7 +3,7 @@ import { SHARED_ROOT, sharedHash } from "./shared";
 import type { SharedIO } from "./shared";
 import { validateDestination } from "./reconcile.mjs";
 import { validateDigestCategoryName } from "./digest-preferences";
-import { sourceFormat } from "./source-formats.mjs";
+import { isRelativeDocumentPath } from "./source-formats.mjs";
 import { validPromptBindings, validDiagramSettings } from "./prompt-diagram-contracts.mjs";
 import type { PromptFileScope, PromptFileRef } from "./prompt-files";
 import type { DiagramSettings } from "./types";
@@ -84,9 +84,9 @@ function portable(input: PortableMirror): PortableMirror {
       throw Error("Invalid retained notebook identities.");
     notebookIds = {};
     for (const [relative, id] of Object.entries(input.notebookIds).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) {
-      if (!relative || relative.startsWith("/") || /^[a-z]:/i.test(relative) || /[\\\u0000-\u001f]/.test(relative) ||
-        relative.split("/").some(part => !part || part === "." || part === ".." || ["__proto__", "prototype", "constructor"].includes(part)) ||
-        !sourceFormat(relative) || typeof id !== "string" || !/^[a-f0-9]{64}$/.test(id))
+      if (!isRelativeDocumentPath(relative) ||
+        relative.split("/").some(part => ["__proto__", "prototype", "constructor"].includes(part)) ||
+        typeof id !== "string" || !/^[a-f0-9]{64}$/.test(id))
         throw Error("Invalid retained notebook identity.");
       notebookIds[relative] = id;
     }

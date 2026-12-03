@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import ts from "typescript";
+import { configuredRecognitionScope, listConfiguredRecognition, planSourceRegistration } from "../src/source-selection.mjs";
 
 const source = await readFile(new URL("../src/document-source.ts", import.meta.url), "utf8");
 const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2020 } }).outputText;
@@ -24,6 +25,14 @@ function adapter(id, extension, entries = []) {
   };
   return { id, matches: path => path.toLowerCase().endsWith(extension), reader, calls };
 }
+
+test("a folder ending in a registered suffix is still listed as a folder",async()=>{
+  const folder="/vault/collection.fixture";
+  const note=adapter("supernote",".note",[{path:folder+"/a.note",size:2,mtime:1}]);
+  const custom=adapter("fixture",".fixture",[{path:folder+"/b.fixture",size:3,mtime:1}]);
+  const sources=new DocumentSources([note,custom],undefined,async path=>path===folder);
+  assert.deepEqual((await sources.list(folder,true,[])).map(item=>item.path),[folder+"/a.note",folder+"/b.fixture"]);
+});
 
 test("document formats dispatch file operations to their unique owner", async () => {
   const note = adapter("supernote", ".note");
@@ -80,4 +89,34 @@ test("preview uses adapter preview or closes an opened document after rendering"
   const withDirect = new DocumentSources([direct]);
   assert.equal(await withDirect.preview("x.note", 2), "x.note:2");
   assert.deepEqual(direct.calls, []);
+});
+
+test("a registered fixture flows through registration, configured discovery, and output naming", async () => {
+  const path = "/vault/Field.fixture";
+  const fixture = adapter("fixture", ".fixture", [{ path, size: 1, mtime: 1 }]);
+  const sources = new DocumentSources([fixture]);
+  const supportsDocument = candidate => sources.supportsDocument(candidate);
+  const folder = { id: "folder", source: "/vault", output: "Saved", profileId: "general", enabled: true, recursive: true, exclude: [] };
+  const config = { rules: [folder], profiles: [{ id: "general" }] };
+
+  const registration = planSourceRegistration({ path, kind: "file" }, config, "desktop", "Saved", () => "file", supportsDocument);
+  assert.equal(registration.status, "added");
+  assert.throws(() => configuredRecognitionScope({ source: path }, config.rules, "desktop", supportsDocument), /excluded/);
+  const legacyScope = configuredRecognitionScope({ ruleId: folder.id }, config.rules, "desktop", supportsDocument);
+  assert.deepEqual(await listConfiguredRecognition(legacyScope, sources, () => config.rules, () => undefined), []);
+
+  config.rules = [{ ...folder, includeDocuments: true }];
+  const scope = configuredRecognitionScope({ source: path }, config.rules, "desktop", supportsDocument);
+  const [entry] = await listConfiguredRecognition(scope, sources, () => config.rules, () => undefined);
+  assert.equal(entry.output, "Saved/Field.fixture.md");
+  assert.equal(entry.documentFormat, "fixture");
+  assert.equal(await sources.preview(path, 1), "fixture:1");
+});
+
+test("a text-only adapter rejects page previews without opening the source", async () => {
+  const fixture = adapter("fixture", ".fixture");
+  fixture.preview = false;
+  const sources = new DocumentSources([fixture]);
+  await assert.rejects(sources.preview("x.fixture", 1), /does not provide page previews/);
+  assert.deepEqual(fixture.calls, []);
 });

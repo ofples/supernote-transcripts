@@ -1,9 +1,10 @@
+import type { PromptFileRef } from "./extension-api";
 /** File-backed prompt notes. All vault access is injected so this module never
  * depends on Obsidian, settings storage, or a recognition provider. */
 export type PromptFileScope = "recognition" | "cleanup" | "diagram";
 export type PromptFileKind = PromptFileScope | "digest";
 export type PromptScope = PromptFileScope;
-export interface PromptFileRef { path: string; id?: string }
+export type { PromptFileRef } from "./extension-api";
 export interface PromptFileEntry { id?: string; path: string; name: string; scope: PromptFileKind; text: string; hash: string }
 export type ResolvedPromptFile = PromptFileEntry;
 export type PromptFile = PromptFileEntry;

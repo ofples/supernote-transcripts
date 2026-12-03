@@ -1,7 +1,7 @@
 import { CONTINUE_PAGE_TEXT, EMPTY_PAGE_TEXT } from "./prompts.mjs";
 import { displayedPageText } from "./provenance.mjs";
 import { validateReconciledText } from "./edit-reconciliation.mjs";
-import { EMBEDDED_TEXT_RECIPE, sourceFormat, transcriptFilename } from "./source-formats.mjs";
+import { EMBEDDED_TEXT_RECIPE, isRelativeDocumentPath, sourceFormat, transcriptFilename } from "./source-formats.mjs";
 const pathParts = (value) => value.split("/");
 export function validateSource(value, platform) {
   const path = value.trim().replace(/\\/g, "/").replace(/\/+$/, "");
@@ -30,17 +30,16 @@ export function validateDestination(value) {
     throw new Error("Choose a normal folder inside this vault.");
   return value;
 }
-export function matchesRuleSource(path, rule) {
+export function matchesRuleSource(path, rule, supportsDocument = candidate => !!sourceFormat(candidate)) {
   if (path === rule.source) return true;
-  const format = sourceFormat(path);
   return path.startsWith(rule.source.replace(/\/+$/, "") + "/") &&
-    (format === undefined || format === "supernote" || rule.includeDocuments === true);
+    (/\.note$/i.test(path) || rule.includeDocuments === true || !supportsDocument(path));
 }
-export function ruleFor(path, rules) {
+export function ruleFor(path, rules, supportsDocument) {
   return rules
     .filter(
       (r) =>
-        r.enabled && matchesRuleSource(path, r),
+        r.enabled && matchesRuleSource(path, r, supportsDocument),
     )
     .sort((a, b) => b.source.length - a.source.length)[0];
 }
@@ -51,11 +50,7 @@ export function relativeToRule(path, rule) {
   const relative = path === source
     ? source.split("/").pop()
     : path.slice(source.length + 1);
-  if (
-    !relative ||
-    relative.split("/").some((p) => !p || p === "." || p === "..") ||
-    !sourceFormat(relative)
-  )
+  if (!isRelativeDocumentPath(relative))
     throw new Error("Invalid notebook path.");
   return relative;
 }

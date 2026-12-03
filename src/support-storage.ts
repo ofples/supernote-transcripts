@@ -79,11 +79,14 @@ export async function executeSupportMove(io:StructureIO,journal:StorageMoveJourn
 export function remapSupportReferences(config:ConfigV1,store:Store,from:string,to:string):void {
   const map=(p:string)=>beneath(p,from)?to+p.slice(from.length):p;
   const remapBindings=(bindings:ConfigV1["promptFiles"])=>bindings===undefined?undefined:Object.fromEntries(Object.entries(bindings).map(([scope,ref])=>[scope,{...ref,path:map(ref.path)}])) as ConfigV1["promptFiles"];
+  const remapExtensionPrompts=(extensions:ConfigV1["extensions"])=>extensions===undefined?undefined:Object.fromEntries(Object.entries(extensions).map(([id,configuration])=>[
+    id,configuration.promptFile?{...configuration,promptFile:{...configuration.promptFile,path:map(configuration.promptFile.path)}}:configuration]));
   const remapDiagrams=(diagrams:ConfigV1["diagrams"])=>diagrams?.prompt?{...diagrams,prompt:{...diagrams.prompt,path:map(diagrams.prompt.path)}}:diagrams;
   const oldPromptFolder=config.promptFolder;
   const globalBindingChanged=config.promptFiles!==undefined&&Object.values(config.promptFiles).some(ref=>map(ref.path)!==ref.path);
   const globalDiagramChanged=!!config.diagrams?.prompt&&map(config.diagrams.prompt.path)!==config.diagrams.prompt.path;
   if(config.promptFiles!==undefined)config.promptFiles=remapBindings(config.promptFiles);
+  if(config.extensions!==undefined)config.extensions=remapExtensionPrompts(config.extensions);
   if(config.diagrams!==undefined)config.diagrams=remapDiagrams(config.diagrams);
   if(config.digestWorkflow?.promptFile)config.digestWorkflow.promptFile={...config.digestWorkflow.promptFile,path:map(config.digestWorkflow.promptFile.path)};
   if(globalBindingChanged||globalDiagramChanged)config.sharedPreferencesPending=true;
@@ -93,6 +96,7 @@ export function remapSupportReferences(config:ConfigV1,store:Store,from:string,t
     const bindingChanged=rule.promptFiles!==undefined&&Object.values(rule.promptFiles).some(ref=>map(ref.path)!==ref.path);
     const diagramChanged=!!rule.diagrams?.prompt&&map(rule.diagrams.prompt.path)!==rule.diagrams.prompt.path;
     if(rule.promptFiles!==undefined)rule.promptFiles=remapBindings(rule.promptFiles);
+    if(rule.extensions!==undefined)rule.extensions=remapExtensionPrompts(rule.extensions);
     if(rule.diagrams!==undefined)rule.diagrams=remapDiagrams(rule.diagrams);
     if(rule.sharedBaseline?.profile?.glossaries.some(p=>map(p)!==p)||bindingChanged||diagramChanged)rule.sharedPending=true;
   }

@@ -81,7 +81,9 @@ export async function resolveNotePages(requests: PageNavigationRequest[], option
   if (!isManagedTranscript(text)) throw Error("Page links are available in generated Supernote transcripts.");
   const state = await sourceForTranscript(request, options, text);
   const path = validateSource(state.source, options.platform ?? "nomad");
-  const format = sourceFormat(path, options.platform ?? "nomad");
+  const format = options.reader.documentFormat
+    ? options.reader.documentFormat(path)
+    : sourceFormat(path, options.platform ?? "nomad");
   if (!format || (state.documentFormat ? format !== state.documentFormat : format !== "supernote"))
     throw Error("The original document format is unavailable on this device.");
   let opened;

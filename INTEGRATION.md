@@ -1,5 +1,7 @@
 # Optional integrations and package boundaries
 
+Plugin developers can add trusted file readers and page/source processors through the [Extension API, version 1](docs/extensions.md). This is separate from the optional UI adapters described below.
+
 Supernote Transcripts is a standalone Obsidian plugin. It does not require a theme, MD Reader, Sidebar or Cloud Sync. Original `.note` files can come from the device or any supported local desktop source. Core Reading and Live Preview page links are provided by Transcripts itself.
 
 ## Component ownership

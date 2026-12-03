@@ -56,10 +56,14 @@ test("a second reader format can plan a one-time file without changing the selec
   const config = { rules: [], profiles: [{ id: "general" }] };
   const [entry] = await listTranscriptionSelection({ path, kind: "file" }, {}, {
     platform: "desktop", config: () => config, defaultOutput: "Saved",
-    reader: { supportsDocument: source => source.endsWith(".fixture"), async list() { return [file(path)]; } },
+    reader: {
+      supportsDocument: source => source.endsWith(".fixture"),
+      documentFormat: source => source.endsWith(".fixture") ? "fixture" : undefined,
+      async list() { return [file(path)]; },
+    },
     notebook: () => undefined, localId: async source => source,
   });
-  assert.deepEqual([entry.path, entry.output, entry.oneTime], [path, "Saved/Field.md", true]);
+  assert.deepEqual([entry.path, entry.output, entry.oneTime, entry.documentFormat], [path, "Saved/Field.fixture.md", true, "fixture"]);
 });
 
 test("a mixed desktop folder keeps legacy notebook filenames and gives PDFs and images distinct transcripts", async () => {

@@ -4,13 +4,15 @@ export interface DocumentSourceAdapter {
   id: string;
   matches(path: string): boolean;
   reader: ReadOnlySource;
+  preview?: boolean;
 }
 
 /** Dispatches document operations to the single registered format owner. */
 export class DocumentSources implements ReadOnlySource {
   private readonly adapters: readonly DocumentSourceAdapter[];
 
-  constructor(adapters: DocumentSourceAdapter[], private readonly listDocuments?: ReadOnlySource["list"]) {
+  constructor(adapters: DocumentSourceAdapter[], private readonly listDocuments?: ReadOnlySource["list"],
+    private readonly isDirectory?:(path:string)=>Promise<boolean>) {
     if (!Array.isArray(adapters) || adapters.length === 0)
       throw new Error("At least one document source adapter is required.");
     const ids = new Set<string>();
@@ -40,7 +42,7 @@ export class DocumentSources implements ReadOnlySource {
   async list(folder: string, recursive: boolean, exclude: string[]) {
     if (this.listDocuments)
       return (await this.listDocuments(folder, recursive, exclude)).filter(entry => this.supportsDocument(entry.path));
-    const format = this.documentFormat(folder);
+    const format = await this.isDirectory?.(folder) ? undefined : this.documentFormat(folder);
     if (format) {
       const adapter = this.byId(format);
       const entries = await adapter.reader.list(folder, recursive, exclude);
@@ -75,7 +77,8 @@ export class DocumentSources implements ReadOnlySource {
   }
 
   async preview(path: string, pageNumber: number): Promise<string> {
-    const reader = this.owner(path).reader;
+    const { reader, preview } = this.owner(path);
+    if (preview === false) throw new Error("This document format does not provide page previews.");
     if (reader.preview) return reader.preview(path, pageNumber);
     const opened = await reader.open(path);
     try { return await opened.render(pageNumber); }
