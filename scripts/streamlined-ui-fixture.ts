@@ -1,6 +1,11 @@
 import type { Plugin } from "obsidian";
 import { installUI } from "../src/ui";
 import { DEFAULT_COST_SETTINGS } from "../src/cost";
+import { ExtensionRegistry } from "../src/extensions";
+import { cleanupExtension } from "../src/builtins/cleanup";
+import { diagramsExtension } from "../src/builtins/diagrams";
+import { summaryExtension } from "../src/builtins/summary";
+import { createExtensionUiHost } from "../src/extension-ui-host";
 
 declare const FIXTURE_PLATFORM: "desktop" | "nomad";
 
@@ -430,6 +435,60 @@ export default class StreamlinedUIFixture {
       manual: async () => { throw new Error("Recognition disabled in the synthetic fixture."); },
       openOutput: async (path: string) => { counters.openedOutputs.push(path); },
     };
+    // The extension fixture is opt-in so the historical fixture remains byte-for-byte
+    // equivalent in its default UI mode.
+    const extensionMode = new URLSearchParams(location.search).get("extensions") === "1";
+    const extensionFixture: any = { enabled: extensionMode, counters: { actions: [], processSource: [], viewCleanup: 0, lifecycleAborted: false } };
+    if (extensionMode) {
+      controller.progress.running = false;
+      controller.progress.stage = "Ready";
+      delete controller.progress.activeSource;
+      delete controller.progress.activePage;
+      controller.progress.activePages = [];
+      controller.aiEnabled = true;
+      const completed = store.notebooks[paths.working];
+      for (const page of completed.desired) completed.pages[page.id] ??= { fingerprint: page.fingerprint, text: `Synthetic transcript for page ${page.number}.`, recipe: "fixture", number: page.number };
+      completed.pageIssues = undefined;
+      completed.status = "current";
+      store.queue = store.queue.filter((entry:any)=>entry.source!==paths.working);
+      const registry = new ExtensionRegistry();
+      registry.register(cleanupExtension, true);
+      registry.register(diagramsExtension, true);
+      registry.register(summaryExtension, true);
+      const mathFeature: any = {
+        id: "fixture-math", version: "1", name: "Math notation", kind: "source", output: "copy",
+        defaults: { notation: "unicode", includeSteps: false, label: "default" },
+        prepare: () => "Synthetic only.",
+        ui: {
+          settings: { placements: ["settings", "source-settings"], title: "Math notation", prompt: { label: "Math prompt note", scope: "recognition" }, fields: [
+            { key: "notation", label: "Notation style", type: "select", options: [{ value: "unicode", label: "Unicode" }, { value: "latex", label: "LaTeX" }], placements: ["settings", "source-settings"] },
+            { key: "includeSteps", label: "Include derivation steps", type: "boolean", placements: ["settings", "source-settings"] },
+            { key: "label", label: "Display label", type: "text", maxLength: 80, placements: ["settings", "source-settings"] },
+          ] },
+          settingsViews: [{ id: "notation-reference", title: "Notation reference", description: "Synthetic settings view for lifecycle acceptance.", render(container: HTMLElement, context: any) {
+            const input = document.createElement("input"); input.type = "text"; container.appendChild(input);
+            input.setAttribute("aria-label", "Notation draft");
+            input.value = String(context.configuration.settings?.reference ?? "");
+            const status = document.createElement("span"); status.textContent = "Draft only"; container.appendChild(status);
+            input.addEventListener("input", () => { status.setText("Draft changed"); context.update({ ...context.configuration, settings: { ...context.configuration.settings, reference: input.value } }); });
+            context.signal.addEventListener("abort", () => { extensionFixture.counters.lifecycleAborted = true; }, { once: true });
+            return () => { extensionFixture.counters.viewCleanup++; };
+          } }],
+          actions: [{ id: "inspect-source", label: "Inspect source", placements: ["source-row", "details", "source-settings"], requires: ["file"], run(context: any) { extensionFixture.counters.actions.push({ view: context.view, source: context.source }); } }],
+        },
+      };
+      registry.register(mathFeature);
+      const fixtureAbort = new AbortController();
+      let fixtureDisposed = false;
+      controller.config.extensions = {};
+      controller.extensionUi = createExtensionUiHost({ registry, config: () => controller.config, notebook: (source: string) => controller.store.notebooks[source],
+        format: (source: string) => /\.note$/i.test(source) ? "supernote" : undefined, busy: () => !!controller.progress.running,
+        aiEnabled: () => !!controller.aiEnabled, blocked: () => undefined, disposed: () => fixtureDisposed, signal: fixtureAbort.signal,
+        processSource: async (id: string, source: string, options: any) => { extensionFixture.counters.processSource.push({ id, source, options: copy(options ?? {}) }); } });
+      extensionFixture.registry = registry;
+      extensionFixture.dispose = () => { fixtureDisposed = true; fixtureAbort.abort(); };
+      (window as any).__extensionUiFixture = extensionFixture;
+    }
     const mockFolders: Record<string, { folders: string[]; files: string[] }> = {
       "": { folders: ["Fixture Output", "Reference", "_supernote"], files: [] },
       "_supernote": { folders: ["Prompts", "Diagrams"], files: [] },

@@ -9,10 +9,10 @@ await build({stdin:{contents:`export * from './src/publication'; export * from '
   outfile:`${directory}test-artifacts/publication-test.mjs`,bundle:true,format:"esm",platform:"browser",external:["fs","http","os"],loader:{".txt":"text"},
   plugins:[{name:"mock-runtime",setup(build){
     build.onResolve({filter:/^obsidian$/},()=>({path:`${directory}tests/mock-obsidian.mjs`}));
-    build.onResolve({filter:/^\.\/reader$/},args=>args.importer.endsWith("runtime.ts")?({path:`${directory}tests/mock-reader.mjs`}):undefined);
+    build.onResolve({filter:/^\.\.?\/reader$/},args=>args.importer.endsWith("inputs.ts")?({path:`${directory}tests/mock-reader.mjs`}):undefined);
     build.onResolve({filter:/^\.\/ui$/},()=>({path:`${directory}tests/mock-ui.mjs`}));
-    build.onResolve({filter:/^\.\/pdf-reader$/},()=>({path:"fixture-pdf-reader",external:true}));
-    build.onResolve({filter:/^\.\/desktop-reader$/},()=>({path:`${directory}tests/mock-reader.mjs`}));
+    build.onResolve({filter:/^\.\.?\/pdf-reader$/},()=>({path:"fixture-pdf-reader",external:true}));
+    build.onResolve({filter:/^\.\.?\/desktop-reader$/},()=>({path:`${directory}tests/mock-reader.mjs`}));
   }}]});
 const {PublicationReceipts,canAdvancePublication,canAdoptPublication,SharedNotebookCache,notebookIdentity,sharedHash,Runtime,buildMarkdown}=
   await import("../test-artifacts/publication-test.mjs");

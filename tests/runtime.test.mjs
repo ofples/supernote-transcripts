@@ -23,11 +23,11 @@ await build({
         build.onResolve({ filter: /^obsidian$/ }, () => ({
           path: `${directory}tests/mock-obsidian.mjs`,
         }));
-        build.onResolve({ filter: /^\.\/reader$/ }, (args) => args.importer.endsWith("runtime.ts") ? ({
+        build.onResolve({ filter: /^\.\.\/reader$/ }, (args) => args.importer.endsWith("inputs.ts") ? ({
           path: `${directory}tests/mock-reader.mjs`,
         }) : undefined);
-        build.onResolve({ filter: /^\.\/pdf-reader$/ }, () => ({path:"fixture-pdf-reader",external:true}));
-        build.onResolve({ filter: /^\.\/desktop-reader$/ }, () => ({path:`${directory}tests/mock-reader.mjs`}));
+        build.onResolve({ filter: /^\.\.?\/pdf-reader$/ }, () => ({path:"fixture-pdf-reader",external:true}));
+        build.onResolve({ filter: /^\.\.?\/desktop-reader$/ }, () => ({path:`${directory}tests/mock-reader.mjs`}));
         build.onResolve({ filter: /^\.\/ui$/ }, () => ({
           path: `${directory}tests/mock-ui.mjs`,
         }));
@@ -5522,6 +5522,19 @@ test("queued extension configurations freeze caller values and serialize saves",
   assert.equal(saves,2);assert.equal(f.plugin.extensions.configuration("math-reading").settings.style,"second");
 });
 
+test("failed API configuration preserves another feature's intervening settings draft",async()=>{
+  const f=fixture(1);await f.plugin.onload();
+  const definition=id=>({id,version:"1",name:id,kind:"page",prepare:()=>({instructions:"Fixture"}),ui:{settings:{placements:["settings"]}}});
+  f.plugin.extensions.register(definition("first"));f.plugin.extensions.register(definition("second"));
+  let release,started;const gate=new Promise(resolve=>{release=resolve;}),ready=new Promise(resolve=>{started=resolve;});
+  f.plugin.saveConfig=async()=>{started();await gate;throw Error("Synthetic save failure");};
+  const saving=f.plugin.extensions.configure("first",{settings:{style:"unsaved"}});await ready;
+  f.plugin.extensionUi.stage([{id:"second",configuration:{settings:{style:"independent"}}}],{view:"settings"});
+  release();await assert.rejects(saving,/Synthetic save failure/);
+  assert.equal(f.plugin.config.extensions.first,undefined);
+  assert.equal(f.plugin.config.extensions.second.settings.style,"independent");
+});
+
 test("a registered diagram detector requests the host region protocol and attachment lifecycle",async()=>{
   const f=fixture(1,{richVault:true});await f.plugin.onload();
   f.plugin.cropDiagramImage=async()=>validDiagramCrop;
@@ -5534,4 +5547,45 @@ test("a registered diagram detector requests the host region protocol and attach
   assert(f.files.get(diagram.originalPath) instanceof Uint8Array);
   assert.match(page.text,/Before !\[Diagram\]/);assert.doesNotMatch(page.text,/\{\{diagram:/);
   assert.equal(f.plugin.config.diagrams,undefined);
+});
+
+test("integrated builtin UI configuration preserves legacy storage and rolls back a failed save",async()=>{
+  const f=fixture(1);await f.plugin.onload();
+  const before=structuredClone(f.plugin.store);
+  await f.plugin.extensions.configure("diagrams",{settings:{mode:"extract",preferGenerated:true}});
+  assert.deepEqual(f.plugin.config.diagrams,{mode:"extract",preferGenerated:true});
+  assert.equal(f.plugin.config.extensions?.diagrams,undefined);
+  assert.equal(f.plugin.extensions.configuration("diagrams").settings.mode,"extract");
+  assert.deepEqual(f.plugin.store,before);assert.equal(f.calls.length,0);
+  const sourcePath=f.plugin.config.rules[0].source;
+  await f.plugin.extensions.configure("diagrams",{settings:{mode:"off"}},sourcePath);
+  assert.equal(f.plugin.config.rules[0].diagrams.mode,"off");
+  assert.equal(f.plugin.extensions.configuration("diagrams",sourcePath).settings.preferGenerated,true);
+  const save=f.plugin.saveData.bind(f.plugin);f.plugin.saveData=async()=>{throw Error("Synthetic save failure");};
+  await assert.rejects(f.plugin.extensions.configure("diagrams",{settings:{mode:"generate"}}),/Synthetic save failure/);
+  assert.equal(f.plugin.config.diagrams.mode,"extract");f.plugin.saveData=save;
+});
+
+test("integrated source action opens a host workflow without dispatch and rechecks readiness",async()=>{
+  const f=fixture(1);await f.plugin.onload();await f.plugin.update();
+  const context={view:"details",source,ruleId:f.plugin.config.rules[0].id};
+  const item=f.plugin.extensionUi.snapshot(context).find(item=>item.id==="summary");
+  assert.equal(item.actions[0].disabledReason,undefined);
+  const calls=f.calls.length;
+  const result=await f.plugin.extensionUi.invoke("summary","summarize",context,item.registration);
+  assert.equal(result.intent,"open-source-processor");assert.equal(f.calls.length,calls);
+  f.plugin.aiEnabled=false;
+  await assert.rejects(f.plugin.extensionUi.invoke("summary","summarize",context,item.registration),/Enable AI/);
+  assert.equal(f.calls.length,calls);
+});
+
+test("integrated custom settings view is disposed when the runtime unloads",async()=>{
+  const f=fixture(1);await f.plugin.onload();let disposed=0,viewContext;
+  f.plugin.extensions.register({id:"notation",name:"Notation",version:"1",kind:"page",prepare:()=>({instructions:"Notation"}),
+    ui:{settingsViews:[{id:"reference",title:"Notation reference",render:(_container,context)=>{viewContext=context;return ()=>{disposed++;};}}]}});
+  const item=f.plugin.extensionUi.snapshot({view:"settings"}).find(item=>item.id==="notation");
+  const cleanup=await f.plugin.extensionUi.mountView("notation","reference",{}, {},()=>{},new AbortController().signal,item.registration);
+  assert.equal(disposed,0);f.plugin.onunload();
+  assert.equal(viewContext.signal.aborted,true);assert.equal(disposed,1);cleanup();assert.equal(disposed,1);
+  assert.throws(()=>f.plugin.extensionUi.snapshot({view:"settings"}),/closed/);
 });

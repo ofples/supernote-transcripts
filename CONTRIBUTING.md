@@ -19,6 +19,8 @@ Supernote Transcripts is an Obsidian plugin that reads notebook and document sou
 - Preserve shared-settings semantics. Portable settings may include source choices and vault-relative paths, but credentials, tokens, device-local source paths, local run state and accounting remain local. Never put credentials or secrets in shared files, logs, fixtures or screenshots.
 - Preserve public callbacks and optional adapter contracts, including graceful fallback when an optional provider is missing or incompatible. Document any intentional contract change.
 - Keep the trusted extension boundary in the standalone public contract (`src/extension-api.ts`): extensions provide read-only input, page-scoped processing or copy-producing source processing; the host retains provider credentials, budgets, queueing and publication. See the [extension developer guide](docs/extensions.md) before changing this API.
+- Prefer declarative `ui.settings` fields and contextual `ui.actions` so features share the normal controls, source inheritance and Save/Cancel transaction. A custom Settings view must update the host draft, honor its abort signal and dispose its resources; it must not persist edits independently.
+- Verify extension UI changes with the [offline acceptance flow](docs/extension-ui-acceptance.md), including narrow layouts, removed providers and failed saves. Report synthetic screenshots separately from installed Obsidian or device evidence.
 
 ## Tests and pull requests
 

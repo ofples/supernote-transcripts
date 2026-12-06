@@ -55,6 +55,8 @@ import { renderPromptFileSelect, renderRunOptions } from "./run-options-ui";
 import { isManagedTranscript } from "./page-navigation";
 import { installActivityPanel } from "./activity-panel";
 import { unresolvedSourceIssues } from "./activity-model.mjs";
+import { ExtensionUiSession } from "./extension-ui-controls";
+import type { ExtensionUiItem } from "./extension-api";
 // @ts-ignore Added alongside the platform-aware source registry.
 import { sourceFormat } from "./source-formats.mjs";
 // @ts-ignore JavaScript helper shared with UI eligibility checks.
@@ -477,7 +479,10 @@ class MirrorsModal extends Modal {
     hideSupportFolderInExplorer: boolean;
     excludeSupportFilesFromSearch: boolean;
   };
-  private settingsTab: "connection" | "recognition" | "updates" | "storage" = "connection";
+  private settingsTab = "connection";
+  private extensionSettingsSession?:ExtensionUiSession;
+  private extensionSourceSession?:ExtensionUiSession;
+  private readonly transientExtensionSessions=new Set<ExtensionUiSession>();
   private readonly settingsDisclosures = new Set<string>();
   private readonly sourceDisclosures = new Set<string>();
   private settingsProfilesBaseline: Profile[] = [];
@@ -881,6 +886,7 @@ class MirrorsModal extends Modal {
     else if (this.screen === "detail") this.screen = this.detailReturnScreen;
     else if (this.screen === "settings") {
       this.settingsDraft = undefined;
+      this.extensionSettingsSession?.dispose();this.extensionSettingsSession=undefined;
       if (this.nativeSettingsMounted) this.beginSettingsDraft("home");
       else this.screen = this.settingsReturnScreen;
     }
@@ -971,13 +977,15 @@ class MirrorsModal extends Modal {
       }
     }
   }
-  private selectSettingsTab(key: "connection" | "recognition" | "updates" | "storage") {
+  private selectSettingsTab(key: string) {
     this.settingsTab = key;
     this.render();
     this.body.scrollTop = 0;
-    this.body.querySelector<HTMLButtonElement>(`[data-settings-tab="${key}"]`)?.focus();
+    const tab=this.body.querySelector<HTMLButtonElement>(`[data-settings-tab="${key}"]`);tab?.focus();tab?.scrollIntoView({block:"nearest",inline:"nearest"});
   }
   private render(scrollOverride?: number) {
+    for(const session of this.transientExtensionSessions)session.dispose();this.transientExtensionSessions.clear();
+    this.extensionSettingsSession?.unmountViews();
     const view = this.screen === "browser" ? `${this.screen}:${this.browserFrom}:${this.browserPath}`
       : this.screen === "settings" ? `${this.screen}:${this.settingsTab}` : this.screen;
     const active = this.body.ownerDocument.activeElement;
@@ -2692,7 +2700,9 @@ class MirrorsModal extends Modal {
     const state = isNotebook && stateSources.length
       ? this.displayStore.notebooks[stateSources[0]]
       : undefined;
-    if (recoverySources.length || issueSource || (state && this.canForceUpdate(state))) {
+    let hasExtensionRowActions=false;
+    if(this.c.extensionUi)try{hasExtensionRowActions=this.c.extensionUi.snapshot({view:"source-row",source:rule.source,ruleId:rule.id}).some(item=>item.actions.length>0);}catch{}
+    if (recoverySources.length || issueSource || (state && this.canForceUpdate(state)) || hasExtensionRowActions) {
       const actions = el(row, "div", undefined, "st-source-actions");
       if (recoverySources.length)
         btn(
@@ -2710,6 +2720,7 @@ class MirrorsModal extends Modal {
           this.render();
         }, "st-button st-text-button st-review-pages");
       if (state) this.renderForceUpdateAction(actions, state);
+      if(this.c.extensionUi&&hasExtensionRowActions){const host=el(actions,"div",undefined,"st-extension-row-actions");const session=new ExtensionUiSession({host:this.c.extensionUi,context:{view:"source-row",source:rule.source,ruleId:rule.id},parent:host,onIntent:(intent,id,source,registration)=>this.runExtensionIntent(intent,id,source,registration)});this.transientExtensionSessions.add(session);session.render();}
     }
     const controls = el(row, "div", undefined, "st-row-controls");
     if (isNotebook && stateSources.length) {
@@ -3021,6 +3032,7 @@ class MirrorsModal extends Modal {
     }
   }
   private openEditor(rule: FolderRule) {
+    if(this.extensionSourceSession){this.extensionSourceSession.dispose();this.extensionSourceSession=undefined;}
     this.returnToPicker = undefined;
     if (this.screen === "browser" && this.browserFrom !== "edit") {
       const { browserFrom, browserPath, browserRootPath, browserSelection, browserFocusPath, sourcePathDraft } = this;
@@ -3108,6 +3120,15 @@ class MirrorsModal extends Modal {
         ? "Turn off to keep the transcript but stop future updates. Turn on to include this notebook again."
         : "Turn off to keep saved transcripts but stop future updates.",
     );
+    if(this.c.extensionUi){
+      const recognitionPrompt=this.configurationDisclosure(root,this.sourceDisclosures,"recognition-prompt","Recognition prompt note","st-source-recognition-prompt");
+      const recognitionPromptField=el(recognitionPrompt,"div",undefined,"st-run-options-prompt st-source-prompt-binding");
+      renderPromptFileSelect({container:recognitionPromptField,scope:"recognition",port:this.c.promptFiles,value:r.promptFiles?.recognition,label:"Recognition prompt note",onChange:value=>{const prompts={...(r.promptFiles??{})};if(value)prompts.recognition=value;else delete prompts.recognition;r.promptFiles=Object.keys(prompts).length?prompts:undefined;}});
+      (Array.from(recognitionPromptField.querySelectorAll("input,select,button")) as Array<HTMLInputElement|HTMLSelectElement|HTMLButtonElement>).forEach(control=>control.disabled=!this.c.promptFiles);
+      const extensionContainer=el(root,"section",undefined,"st-form-section st-source-extensions");
+      this.extensionSourceSession??=new ExtensionUiSession({host:this.c.extensionUi,context:{view:"source-settings",source:r.source,ruleId:r.id},parent:extensionContainer,promptPort:Object.assign((args:Parameters<typeof renderPromptFileSelect>[0])=>renderPromptFileSelect(args),{port:this.c.promptFiles}),onIntent:(intent,id,source,registration)=>this.runExtensionIntent(intent,id,source,registration)});
+      this.extensionSourceSession.renderInto(extensionContainer);
+    } else {
     const promptOverrides = this.configurationDisclosure(root, this.sourceDisclosures, "prompts", "Prompts and diagrams", "st-source-prompts");
     for (const scope of ["recognition", "cleanup", "diagram"] as const) {
       const field = el(promptOverrides, "div", undefined, "st-run-options-prompt st-source-prompt-binding");
@@ -3142,6 +3163,7 @@ class MirrorsModal extends Modal {
       if (value) current.preferGenerated = true; else delete current.preferGenerated;
       r.diagrams = Object.keys(current).length ? current : undefined;
     }, "When both are available, use generated images instead of source diagrams.");
+    }
 
     if (!singleNotebookSource) {
       const whatToMirror = el(sourceSection, "div", undefined, "st-source-scope");
@@ -3381,6 +3403,7 @@ class MirrorsModal extends Modal {
     btn(actions, "Save", () => void this.saveRule(), "st-button st-primary");
   }
   private finishSourceEditor() {
+    this.extensionSourceSession?.dispose();this.extensionSourceSession=undefined;
     const returnToPicker = this.returnToPicker;
     this.returnToPicker = undefined;
     if (returnToPicker) returnToPicker();
@@ -3389,6 +3412,7 @@ class MirrorsModal extends Modal {
   private sourceEditorDraftDirty() {
     const draft = this.editorRule;
     if (!draft) return false;
+    if(this.extensionSourceSession?.changes().length)return true;
     const saved = this.c.config.rules.find((rule) => rule.id === draft.id);
     if (!saved || JSON.stringify(draft) !== JSON.stringify(saved)) return true;
     const generalId = this.c.config.profiles.find((profile) => profile.id === "general")?.id ?? "general";
@@ -3642,6 +3666,7 @@ class MirrorsModal extends Modal {
       let priorProfileIndex = -1;
       let priorProfile: Profile | undefined;
       let writtenProfile: Profile | undefined;
+      let rollbackExtensions=()=>{};
       try {
         r.source = validateSource(r.source);
         r.output = validateDestination(r.output.trim());
@@ -3682,6 +3707,7 @@ class MirrorsModal extends Modal {
           else this.c.config.profiles[priorProfileIndex] = profile;
           r.profileId = profile.id;
         } else r.profileId = this.editorBaseId;
+        if(this.c.extensionUi&&this.extensionSourceSession)rollbackExtensions=this.extensionSourceSession.stage(r);
         const i = this.c.config.rules.findIndex((x) => x.id === r.id);
         if (i < 0) this.c.config.rules.push(r);
         else this.c.config.rules[i] = r;
@@ -3689,6 +3715,7 @@ class MirrorsModal extends Modal {
         new Notice("Source saved");
         this.finishSourceEditor();
       } catch (e) {
+        rollbackExtensions();
         rollbackConfigEntry(this.c.config.rules, r.id, r, priorRule, priorRuleIndex);
         if (customProfileId)
           rollbackConfigEntry(
@@ -4678,11 +4705,18 @@ class MirrorsModal extends Modal {
   private renderSettings() {
     const d = this.settingsDraft;
     if (!d) return;
+    if(this.c.extensionUi&&!this.extensionSettingsSession)this.extensionSettingsSession=new ExtensionUiSession({host:this.c.extensionUi,context:{view:"settings"},parent:document.createElement("div"),promptPort:Object.assign((args:Parameters<typeof renderPromptFileSelect>[0])=>renderPromptFileSelect(args),{port:this.c.promptFiles}),onIntent:(intent,id,source,registration)=>this.runExtensionIntent(intent,id,source,registration)});
     const root = el(this.body, "section", undefined, "st-form st-form-layout st-settings-layout");
     const tabList = el(root, "nav", undefined, "st-view-tabs st-settings-tabs");
     tabList.setAttribute("role", "tablist");
     tabList.setAttribute("aria-label", "Settings sections");
-    const addPanel = (key: "connection" | "recognition" | "updates" | "storage", label: string) => {
+    const customViews=this.c.extensionUi?this.extensionSettingsSession!.settingsViewEntries():[];
+    const baseTabs=[{key:"connection",label:"Connection"},{key:"recognition",label:"Recognition"},{key:"updates",label:"Automation (Updates)"},{key:"storage",label:"Storage"}];
+    const encodeKey=(value:string)=>Array.from(value,char=>char.codePointAt(0)!.toString(16)).join("_");
+    const customTabKey=(extensionId:string,viewId:string)=>`extension-${extensionId.length}-${encodeKey(extensionId)}-${viewId.length}-${encodeKey(viewId)}`;
+    if(this.settingsTab.startsWith("extension-")&&!customViews.some(view=>customTabKey(view.extensionId,view.id)===this.settingsTab))this.settingsTab="recognition";
+    const tabKeys=[...baseTabs.map(tab=>tab.key),...customViews.map(view=>customTabKey(view.extensionId,view.id))];
+    const addPanel = (key: string, label: string, custom?:{extensionId:string;id:string}) => {
       const tab = btn(tabList, label, () => this.selectSettingsTab(key), `st-view-tab st-settings-tab${this.settingsTab === key ? " is-active" : ""}`);
       tab.dataset.settingsTab = key;
       tab.setAttribute("role", "tab");
@@ -4691,7 +4725,7 @@ class MirrorsModal extends Modal {
       tab.id = `st-settings-tab-${key}`;
       tab.tabIndex = this.settingsTab === key ? 0 : -1;
       tab.addEventListener("keydown", (event) => {
-        const keys = ["connection", "recognition", "updates", "storage"] as const;
+        const keys = tabKeys;
         const current = keys.indexOf(key);
         const next = event.key === "ArrowRight" ? (current + 1) % keys.length
           : event.key === "ArrowLeft" ? (current + keys.length - 1) % keys.length
@@ -4707,12 +4741,14 @@ class MirrorsModal extends Modal {
       panel.setAttribute("role", "tabpanel");
       panel.setAttribute("aria-labelledby", tab.id);
       panel.hidden = this.settingsTab !== key;
+      if(custom)panel.addClass("st-extension-view");
       return panel;
     };
     const connectionPanel = addPanel("connection", "Connection");
     const recognitionPanel = addPanel("recognition", "Recognition");
     const updatesPanel = addPanel("updates", "Automation (Updates)");
     const storagePanel = addPanel("storage", "Storage");
+    customViews.forEach(view=>addPanel(customTabKey(view.extensionId,view.id),view.title,view));
     const connection = el(connectionPanel, "section", undefined, "st-settings-section st-settings-connection st-configuration-card");
     el(connection, "h2", "Recognition provider", "st-section-heading");
     const controller = this.c as Controller & {
@@ -5055,6 +5091,7 @@ class MirrorsModal extends Modal {
       btn(libraryHeader, "Open prompt library", () => this.openPromptLibrary("settings"), "st-button st-text-button st-prompt-library-open");
     else
       el(library, "p", "Saved prompt templates are unavailable.", "st-caption");
+    if(!this.c.extensionUi){
     const cleanupDefaults = this.configurationDisclosure(library, this.settingsDisclosures, "cleanup", "Legacy cleanup instructions", "st-cleanup-defaults");
     cleanupDefaults.hidden = !!d.promptFiles.cleanup;
     const defaultCleanupPrompt = this.textarea(cleanupDefaults, "Default cleanup instructions", d.cleanupPrompt, (value) => { d.cleanupPrompt = value; });
@@ -5076,7 +5113,14 @@ class MirrorsModal extends Modal {
       });
       if (select) select.disabled = !this.c.promptFiles;
     }
-    const diagrams = el(recognitionPanel, "section", undefined, "st-settings-section st-diagram-settings st-configuration-card");
+    } else {
+      const field=el(library,"div",undefined,"st-run-options-prompt st-prompt-default-field");
+      const select=renderPromptFileSelect({container:field,scope:"recognition",port:this.c.promptFiles,value:d.promptFiles.recognition,label:"Recognition prompt note",emptyLabel:"No default prompt",onChange:value=>{if(value)d.promptFiles.recognition=value;else delete d.promptFiles.recognition;}});if(select)select.disabled=!this.c.promptFiles;
+      const generic=el(recognitionPanel,"section",undefined,"st-settings-section st-extension-contributions");
+      this.extensionSettingsSession!.renderInto?.(generic);
+    }
+    const diagrams = this.c.extensionUi ? this.configurationDisclosure(recognitionPanel,this.settingsDisclosures,"diagram-image","Image generation settings","st-settings-section st-configuration-card") : el(recognitionPanel, "section", undefined, "st-settings-section st-diagram-settings st-configuration-card");
+    if(!this.c.extensionUi){
     el(diagrams, "h2", "Diagrams", "st-section-heading");
     const modeField = el(diagrams, "div", undefined, "setting-item-control st-diagram-mode");
     const modeLabel = el(modeField, "label", "Diagram handling", "setting-item-name");
@@ -5091,6 +5135,8 @@ class MirrorsModal extends Modal {
     this.toggle(diagrams, "Prefer generated diagrams", d.diagramPreferGenerated,
       (value) => { d.diagramPreferGenerated = value; }, "When both are available, use generated images instead of source diagrams.");
     const imageSettings = this.configurationDisclosure(diagrams, this.settingsDisclosures, "diagram-image", "Image generation settings");
+    }
+    const imageSettings = this.c.extensionUi ? diagrams : diagrams.querySelector(".st-settings-disclosure:last-of-type") as HTMLElement;
     el(imageSettings, "p", "Images use a separate API key and a daily request limit on this device.", "st-caption");
     this.text(imageSettings, "Image endpoint", d.diagramImage.endpoint, (value) => { d.diagramImage.endpoint = value; });
     this.text(imageSettings, "Image model", d.diagramImage.model, (value) => { d.diagramImage.model = value; });
@@ -5164,6 +5210,8 @@ class MirrorsModal extends Modal {
     const savedData = el(storagePanel, "section", undefined, "st-settings-section st-configuration-card st-settings-action-row");
     el(savedData, "h2", "Saved data", "st-section-heading");
     btn(savedData, "Review storage", () => this.openStorage(), "st-button st-text-button st-review-storage");
+    const activeCustom=customViews.find(view=>customTabKey(view.extensionId,view.id)===this.settingsTab);
+    if(activeCustom){const panel=root.querySelector(`#st-settings-panel-${this.settingsTab}`);if(panel)this.extensionSettingsSession?.renderSettingsView(panel,activeCustom.extensionId,activeCustom.id);}
     this.organizeFormRows(root, ".st-settings-section > .st-field, .st-settings-section > .st-check-row, .st-settings-disclosure > .st-field, .st-nomad-pairing > .st-field");
     const actions = el(this.footer, "div", undefined, "st-actions");
     btn(
@@ -5171,6 +5219,7 @@ class MirrorsModal extends Modal {
       "Cancel",
       () => {
         this.settingsDraft = undefined;
+        this.extensionSettingsSession?.dispose();this.extensionSettingsSession=undefined;
         this.goBack();
       },
       "st-button st-text-button",
@@ -5262,7 +5311,7 @@ class MirrorsModal extends Modal {
             defaultOutput: (this.c.config as typeof this.c.config & { defaultOutput?: string }).defaultOutput,
             digestWorkflow: this.readDigestWorkflowSettings(),
           };
-          const editedCleanup = d.cleanupPrompt !== this.settingsCleanupPromptBaseline;
+          const editedCleanup = !this.c.extensionUi&&d.cleanupPrompt !== this.settingsCleanupPromptBaseline;
           const currentCleanup = previous.cleanupPrompt ?? DEFAULT_CLEANUP_PROMPT;
           const proposedCleanup = d.cleanupPrompt.trim() || undefined;
           if (editedCleanup && currentCleanup !== this.settingsCleanupPromptBaseline &&
@@ -5283,7 +5332,7 @@ class MirrorsModal extends Modal {
           this.c.config.intervalMinutes = d.intervalMinutes;
           this.c.showPageHeadings = d.showPageHeadings;
           const configWithCleanup = this.c.config as typeof this.c.config & { cleanupPrompt?: string };
-          configWithCleanup.cleanupPrompt = nextCleanup;
+          if(!this.c.extensionUi)configWithCleanup.cleanupPrompt = nextCleanup;
           const automaticConfig = this.c.config as typeof this.c.config & { automaticCheck?: "new" | "recent" | "all"; automaticCheckRecentPages?: number };
           automaticConfig.automaticCheck = d.automaticCheck === "new" ? undefined : d.automaticCheck;
           automaticConfig.automaticCheckRecentPages = d.automaticCheckRecentPages === 5 ? undefined : d.automaticCheckRecentPages;
@@ -5291,8 +5340,16 @@ class MirrorsModal extends Modal {
           storageConfig.supportFolder = supportFolder === "_supernote" ? undefined : supportFolder;
           const promptConfig = this.c.config as typeof this.c.config & { promptFolder?: string; promptFiles?: typeof d.promptFiles; diagrams?: { mode?: typeof d.diagramMode; preferGenerated?: boolean }; diagramImage?: typeof d.diagramImage };
           promptConfig.promptFolder = promptFolder === "_supernote/Prompts" ? undefined : promptFolder;
-          promptConfig.promptFiles = Object.keys(d.promptFiles).length ? { ...d.promptFiles } : undefined;
-          promptConfig.diagrams = { mode: d.diagramMode === "off" ? undefined : d.diagramMode, preferGenerated: d.diagramPreferGenerated || undefined };
+          let wroteRecognitionPrompt=false;let appliedRecognitionPrompt:PromptFileRef|undefined;
+          if(this.c.extensionUi){
+            const nextPrompts={...(promptConfig.promptFiles??{})};
+            if(d.promptFiles.recognition)nextPrompts.recognition=d.promptFiles.recognition;else delete nextPrompts.recognition;
+            promptConfig.promptFiles=Object.keys(nextPrompts).length?nextPrompts:undefined;
+            wroteRecognitionPrompt=true;appliedRecognitionPrompt=d.promptFiles.recognition;
+          } else {
+            promptConfig.promptFiles = Object.keys(d.promptFiles).length ? { ...d.promptFiles } : undefined;
+            promptConfig.diagrams = { mode: d.diagramMode === "off" ? undefined : d.diagramMode, preferGenerated: d.diagramPreferGenerated || undefined };
+          }
           promptConfig.diagramImage = { ...d.diagramImage };
           this.c.diagramImageApiKey = d.diagramImageApiKey;
           this.c.saveDiagramImageSettings?.(d.diagramImage);
@@ -5300,7 +5357,9 @@ class MirrorsModal extends Modal {
           outputConfig.defaultOutput = defaultOutput === TRANSCRIPTS_ROOT ? undefined : defaultOutput;
           let configSaved = false;
           let digestSaved = false;
+          let rollbackExtensionUI=()=>{};
           try {
+            if(this.c.extensionUi&&this.extensionSettingsSession)rollbackExtensionUI=this.extensionSettingsSession.stage();
             const digestSettingsChanged = JSON.stringify(previous.digestWorkflow) !== JSON.stringify(digestWorkflow);
             if (digestSettingsChanged) {
               if (!this.c.saveDigestWorkflowSettings) throw new Error("Digest settings are unavailable in this runtime.");
@@ -5317,9 +5376,11 @@ class MirrorsModal extends Modal {
                 excludeFromSearch: d.excludeSupportFilesFromSearch,
               });
             this.settingsDraft = undefined;
+            this.extensionSettingsSession?.dispose();this.extensionSettingsSession=undefined;
             this.digestWorkflowDraft = undefined;
             this.goBack();
           } catch (error) {
+            if(!configSaved)rollbackExtensionUI();
             if (configSaved) {
               new Notice(`Settings were saved, but storage visibility could not be applied: ${err(error)}`);
               return;
@@ -5345,7 +5406,13 @@ class MirrorsModal extends Modal {
             if (storageConfig.supportFolder === (supportFolder === "_supernote" ? undefined : supportFolder))
               storageConfig.supportFolder = previous.supportFolder;
             if (promptConfig.promptFolder === (promptFolder === "_supernote/Prompts" ? undefined : promptFolder)) promptConfig.promptFolder = previous.promptFolder;
-            if (JSON.stringify(promptConfig.promptFiles) === JSON.stringify(d.promptFiles)) promptConfig.promptFiles = previous.promptFiles;
+            if(this.c.extensionUi&&wroteRecognitionPrompt){
+              const current={...(promptConfig.promptFiles??{})};
+              if(JSON.stringify(current.recognition)===JSON.stringify(appliedRecognitionPrompt)){
+                if(previous.promptFiles?.recognition)current.recognition=previous.promptFiles.recognition;else delete current.recognition;
+                promptConfig.promptFiles=Object.keys(current).length?current:undefined;
+              }
+            } else if (JSON.stringify(promptConfig.promptFiles) === JSON.stringify(d.promptFiles)) promptConfig.promptFiles = previous.promptFiles;
             if (JSON.stringify(promptConfig.diagrams) === JSON.stringify({ mode: d.diagramMode === "off" ? undefined : d.diagramMode, preferGenerated: d.diagramPreferGenerated || undefined })) promptConfig.diagrams = previous.diagrams;
             if (JSON.stringify(promptConfig.diagramImage) === JSON.stringify(d.diagramImage)) promptConfig.diagramImage = previous.diagramImage;
             if (this.c.diagramImageApiKey === d.diagramImageApiKey) this.c.diagramImageApiKey = previous.diagramImageApiKey;
@@ -6485,8 +6552,9 @@ class MirrorsModal extends Modal {
     const toolsGroup = el(controls, "section", undefined, "st-document-action-group st-notebook-tools");
     el(toolsGroup, "h2", "Notebook tools", "st-section-heading");
     const toolsActions = el(toolsGroup, "div", undefined, "st-document-action-toolbar st-document-action-buttons st-detail-action-grid");
-    btn(toolsActions, "Clean up document", () => this.openDocumentWorkflow("cleanup", state.source), "st-button st-cleanup-open");
+    if(!this.c.extensionUi)btn(toolsActions, "Clean up document", () => this.openDocumentWorkflow("cleanup", state.source), "st-button st-cleanup-open");
     btn(toolsActions, "Re-recognize pages", () => this.openDocumentWorkflow("reprocess", state.source), "st-button st-reprocess-open");
+    if(this.c.extensionUi){const session=new ExtensionUiSession({host:this.c.extensionUi,context:{view:"details",source:state.source,ruleId:state.ruleId},parent:toolsActions,onIntent:(intent,id,source,registration)=>this.runExtensionIntent(intent,id,source,registration)});this.transientExtensionSessions.add(session);session.render();}
     const history = el(toolsGroup, "section", undefined, "st-history-panel");
     history.hidden = true;
     history.id = `st-history-${crypto.randomUUID()}`;
@@ -6517,6 +6585,56 @@ class MirrorsModal extends Modal {
     const filename = slash >= 0 ? output.slice(slash + 1) : output;
     const stem = filename.replace(/\.md$/i, "") || "transcript";
     return `${folder}${stem} (cleaned).md`;
+  }
+  private runExtensionIntent(intent:string,_extensionId:string,source?:string,expectedRegistration?:number){
+    if(!source)return;
+    if(this.screen==="editor"&&this.sourceEditorDraftDirty()){new Notice("Save source settings before opening processing actions.");return;}
+    if(intent==="open-cleanup"){this.openDocumentWorkflow("cleanup",source);return;}
+    if(intent==="open-diagrams"){this.openActivityIssue(source,undefined,undefined,"Open diagrams to review or retry");return;}
+    if(intent!=="open-source-processor"||!this.c.extensionUi)return;
+    const state=this.displayStore.notebooks[source];const owningRule=this.c.config.rules.find(rule=>rule.id===state?.ruleId)??ruleFor(source,this.c.config.rules);
+    const processorContext={view:"source-settings" as const,source:owningRule?.source??source,...(owningRule?{ruleId:owningRule.id}:{})};
+    let item:ExtensionUiItem|undefined;try{item=this.c.extensionUi.snapshot(processorContext).find(candidate=>candidate.id===_extensionId);}catch{}
+    if(!item||expectedRegistration!==undefined&&item.registration!==expectedRegistration){new Notice("This processor was replaced. Reopen its action before running.");return;}
+    const processorName=item?.name??"Source processor";
+    const modal=new Modal(this.app);modal.modalEl.addClass("st-fullscreen-modal","st-source-processor-run-modal");
+    modal.modalEl.classList.toggle("st-desktop",this.isDesktop());
+    modal.onOpen=()=>{
+      const shell=el(modal.contentEl,"div",undefined,"st-source-processor-shell");
+      const root=el(shell,"section",undefined,"st-form st-form-layout st-source-processor-modal");
+      const title=el(root,"h2",processorName,"st-section-heading");title.id=`st-source-process-title-${crypto.randomUUID()}`;modal.modalEl.setAttribute("aria-labelledby",title.id);
+      el(root,"p","Creates a separate Markdown note. The source transcript stays unchanged.","st-caption");
+      let copyPath="";this.text(root,"Copy path","",value=>{copyPath=value;},"Optional destination. Leave blank to use the default copy path.");
+      let promptFile:PromptFileRef|undefined=item?.configuration.promptFile?{...item.configuration.promptFile}:undefined;
+      const promptContribution=item?.settings?.prompt;
+      const promptHost=el(root,"div",undefined,"st-run-options-prompt");
+      renderPromptFileSelect({container:promptHost,scope:promptContribution?.scope??"digest",port:this.c.promptFiles,value:promptFile,label:promptContribution?.label??"Prompt note",emptyLabel:"Use the configured prompt",onChange:value=>{promptFile=value;}});
+      if(!this.c.promptFiles)(Array.from(promptHost.querySelectorAll("input,select,button")) as Array<HTMLInputElement|HTMLSelectElement|HTMLButtonElement>).forEach(control=>control.disabled=true);
+      const runSettings={...(item?.configuration.settings??{})};
+      for(const field of item?.settings?.fields??[]){
+        if(field.placements&&!field.placements.includes("source-settings"))continue;
+        const row=el(root,field.type==="boolean"?"label":"div",undefined,field.type==="boolean"?"st-check-row st-extension-field st-extension-boolean":"st-field st-extension-field");const label=el(row,field.type==="boolean"?"span":"label",field.label,field.type==="boolean"?undefined:"st-setting-name");const raw=runSettings[field.key];let control:HTMLInputElement|HTMLTextAreaElement|HTMLSelectElement;
+        if(field.type==="textarea")control=el(row,"textarea") as HTMLTextAreaElement;
+        else if(field.type==="select"){control=el(row,"select","","dropdown") as HTMLSelectElement;for(const option of field.options){const choice=el(control,"option",option.label) as HTMLOptionElement;choice.value=option.value;}}
+        else control=el(row,"input") as HTMLInputElement;
+        control.id=`st-run-${_extensionId}-${field.key}-${crypto.randomUUID()}`;if(label instanceof HTMLLabelElement)label.htmlFor=control.id;
+        if(field.type==="boolean"){(control as HTMLInputElement).type="checkbox";(control as HTMLInputElement).checked=typeof raw==="boolean"?raw:false;}
+        else if(field.type==="number"){const input=control as HTMLInputElement;input.type="number";if(field.min!==undefined)input.min=String(field.min);if(field.max!==undefined)input.max=String(field.max);if(field.step!==undefined)input.step=String(field.step);input.value=String(typeof raw==="number"?raw:field.min??0);}
+        else if(field.type==="text"){const input=control as HTMLInputElement;const textField=field as any;input.type="text";input.value=typeof raw==="string"?raw:"";if(textField.placeholder)input.placeholder=textField.placeholder;if(textField.maxLength)input.maxLength=textField.maxLength;}
+        else if(field.type==="textarea"){const area=control as HTMLTextAreaElement;const textField=field as any;area.value=typeof raw==="string"?raw:"";if(textField.placeholder)area.placeholder=textField.placeholder;if(textField.maxLength)area.maxLength=textField.maxLength;}
+        else control.value=typeof raw==="string"?raw:(field as any).options[0]?.value??"";
+        if(field.description)el(row,"small",field.description,"st-setting-description");
+        control.addEventListener(field.type==="text"||field.type==="textarea"?"input":"change",()=>{if(field.type==="number"&&control.value.trim()===""){(control as HTMLInputElement).setCustomValidity("Enter a number.");return;}if(field.type==="number")(control as HTMLInputElement).setCustomValidity("");runSettings[field.key]=field.type==="boolean"?(control as HTMLInputElement).checked:field.type==="number"?Number(control.value):control.value;});
+      }
+      const error=el(root,"p","","st-extension-error");error.hidden=true;error.setAttribute("role","alert");
+      const footer=el(shell,"footer",undefined,"st-footer");
+      const actions=el(footer,"div",undefined,"st-actions");let running=false;
+      const closeButton=modal.modalEl.querySelector<HTMLButtonElement>(".modal-close-button");
+      const cancel=btn(actions,"Cancel",()=>{if(!running)modal.close();},"st-button st-text-button");
+      modal.modalEl.addEventListener("keydown",event=>{if(event.key==="Escape"&&running)event.preventDefault();});
+      const run=btn(actions,"Generate copy",()=>{if(running)return;const invalid=root.querySelector(":invalid") as HTMLInputElement|null;if(invalid){invalid.reportValidity?.();return;}let latest:ExtensionUiItem|undefined;try{latest=this.c.extensionUi?.snapshot(processorContext).find(candidate=>candidate.id===_extensionId);}catch{}if(!item||latest?.registration!==item.registration){error.textContent="This processor was replaced. Close this form and reopen it before running.";error.hidden=false;return;}running=true;run.disabled=true;cancel.disabled=true;if(closeButton)closeButton.disabled=true;setText(run,"Processing…");void this.c.extensionUi!.processSource(_extensionId,source,{...(copyPath.trim()?{copyPath:copyPath.trim()}:{}),...(promptFile?{promptFile}:{}),...(item.settings?.fields?.some(field=>!field.placements||field.placements.includes("source-settings"))?{settings:runSettings}:{})},item.registration).then(()=>modal.close()).catch(reason=>{error.textContent=err(reason);error.hidden=false;running=false;run.disabled=false;cancel.disabled=false;if(closeButton)closeButton.disabled=false;setText(run,"Generate copy");});},"st-button st-primary");
+    };
+    modal.open();
   }
   private openDocumentWorkflow(screen: "cleanup" | "reprocess", source: string) {
     if (this.screen === "editor" && this.sourceEditorDraftDirty()) {

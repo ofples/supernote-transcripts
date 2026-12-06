@@ -21,6 +21,8 @@ if (!api || api.apiVersion !== 1) {
 
 The public contract is the standalone `src/extension-api.ts`; it has no Obsidian, Node, or internal runtime dependencies. Reader types such as `ReadOnlySource`, `OpenNotebook`, and `PageDescriptor` are exported from this public file too. Check both API presence and `apiVersion`; do not assume a compatible property name means a compatible API. There is no guaranteed Obsidian event for another plugin becoming enabled later. Resolve on load and when the user next opens your integration, and provide a retry/re-enable action. If Transcripts is disabled or unloaded, treat the integration as unavailable. Register only after finding the API.
 
+The `ui` host property is optional. Contributions declared on an extension manifest are host-rendered when present; code that directly calls `api.ui` must separately check it before use. If UI support is unavailable, keep your processing extension usable through its public processing API or explain that the UI integration needs a newer compatible host.
+
 Registration returns a disposer. Keep it and call it when your plugin unloads; also dispose before re-registering after a retry. This lets Transcripts remove the extension cleanly. Do not rely on undocumented workspace events or on an integration surviving a Transcripts reload.
 
 ```ts
@@ -153,6 +155,64 @@ await api.processSource("acme-source-summary", sourcePath);
 ```
 
 Provide a suitable separate destination through `copyPath` only when the user chooses one. Do not interpret `processSource` completion as permission to replace a managed transcript. Keep `process` pure: it should return Markdown and leave path selection and publication to the host.
+
+## Host-rendered settings and actions
+
+An extension can contribute validated settings fields, a Markdown prompt selector, contextual actions, and an optional custom Settings view. Declare placement explicitly: `settings` is global, `source-settings` is an override on one configured source, `details` is a notebook action area, and `source-row` is the source list. Source settings can inherit global defaults or store local values. The host renders fields and includes their edits in the existing Save/Cancel transaction; extensions do not persist UI edits themselves.
+
+Use the typed field schema (`boolean`, `text`, `textarea`, `number`, or `select`) for ordinary options. Set `placements` on a field when its values should only appear in some of the contribution's placements. Prompt selectors refer to the host's saved prompt notes and preserve the normal prompt inheritance rules. Validate any cross-field or domain-specific constraints in `validateSettings` as well.
+
+Actions declare placements and optional requirements (`file`, `transcript`, `complete`, `idle`, `ai`). The host recalculates availability when invoked and passes a read-only context with source identity, transcript completeness, busy/AI state, and an abort signal. An action may provide a synchronous or asynchronous `run` handler, or a host intent such as `open-cleanup`, `open-diagrams`, or `open-source-processor`. Displaying an action never starts a paid request. Keep handlers short, honor cancellation, and avoid performing persistence outside the host's existing workflows.
+
+Custom settings views receive a frozen configuration snapshot, an `AbortSignal`, and `update(configuration)` for staging a draft. The surrounding host Save/Cancel controls own persistence. Return a cleanup callback for listeners or resources created by `render`; the host aborts and cleans up the view when it closes or is replaced. Do not retain host elements or continue asynchronous work after abort.
+
+This source processor contributes a select, toggle, prompt selector, custom Settings tab, and a details action that opens the host's copy workflow:
+
+```ts
+const notation: SourceProcessorExtension = {
+  id: "acme-notation", version: "1.0.0", name: "Notation helper",
+  kind: "source", output: "copy",
+  defaults: { notation: "unicode", includeSteps: false },
+  prepare: ({ settings }) => `Render notation as ${settings.notation}.`,
+  ui: {
+    settings: {
+      placements: ["settings", "source-settings"],
+      title: "Notation helper",
+      prompt: { label: "Notation prompt", scope: "recognition" },
+      fields: [
+        { key: "notation", label: "Notation style", type: "select", options: [
+          { value: "unicode", label: "Unicode" }, { value: "latex", label: "LaTeX" },
+        ] },
+        { key: "includeSteps", label: "Include derivation steps", type: "boolean" },
+      ],
+    },
+    settingsViews: [{
+      id: "reference", title: "Notation reference",
+      render(container, { configuration, signal, update }) {
+        const input = container.createEl("input", { type: "text" });
+        input.value = String(configuration.settings?.reference ?? "");
+        input.addEventListener("input", () => update({
+          ...configuration,
+          settings: { ...configuration.settings, reference: input.value },
+        }), { signal });
+        return () => input.remove();
+      },
+    }],
+    actions: [{
+      id: "generate", label: "Generate notation copy", placements: ["details"],
+      requires: ["file", "transcript", "complete", "idle", "ai"],
+      intent: "open-source-processor",
+    }],
+  },
+};
+
+const dispose = api.register(notation);
+this.register(() => dispose());
+```
+
+Settings fields and custom-view updates are staged in Transcripts' existing settings transaction. The extension should not write those values itself. The source action opens a host form; it does not run until the user chooses **Generate copy**.
+
+The synthetic browser acceptance flow and its limitations are documented in [Extension UI acceptance](extension-ui-acceptance.md).
 
 ## Compatibility and failure handling
 

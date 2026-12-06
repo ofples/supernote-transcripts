@@ -132,23 +132,23 @@ try {
       }
     }
 
-    // Keep focused dark-theme evidence for the two cards called out in the
-    // reported regression, alongside the narrow full-context footer image.
+    // Check prompts and the main output path. Digest destinations now live in
+    // the Digests workflow and are exercised by check-digest-workflow-ui.mjs.
     await page.setViewportSize({ width: 1100, height: 760 });
     await page.emulateMedia({ colorScheme: "dark" });
     await settings.getByRole("tab", { name: "Recognition" }).click();
     const promptsCard = settings.locator(".st-settings-prompts");
     await promptsCard.screenshot({ path: join(output, `${platform}-dark-prompts-card.png`) });
-    await settings.getByRole("tab", { name: "Storage" }).click();
-    const digestCard = settings.locator(".st-configuration-card").filter({ hasText: "Daily digest" }).first();
-    await digestCard.screenshot({ path: join(output, `${platform}-dark-daily-digest-card.png`) });
-    const digestPath = settings.getByRole("textbox", { name: "Digest folder" });
-    await digestPath.fill("Supernote Transcripts/Daily Digests/2026/November/Long nested destination path");
-    const digestPathGeometry = await digestPath.evaluate(input => {
+    await settings.getByRole("tab", { name: "Connection" }).click();
+    const outputCard = settings.locator(".st-configuration-card").filter({ hasText: "Transcript output" }).first();
+    await outputCard.screenshot({ path: join(output, `${platform}-dark-output-card.png`) });
+    const outputPath = settings.getByRole("textbox", { name: "Default transcript folder" });
+    await outputPath.fill("Supernote Transcripts/2026/November/Long nested destination path");
+    const outputPathGeometry = await outputPath.evaluate(input => {
       const row = input.closest(".st-setting-row");
       return { overflow: !!row && row.scrollWidth > row.clientWidth + 1 };
     });
-    assert.equal(digestPathGeometry.overflow, false, `${platform}: long daily digest path overflows its settings row`);
+    assert.equal(outputPathGeometry.overflow, false, `${platform}: long transcript path overflows its settings row`);
 
     // Source-specific prompt overrides use the same picker under a details
     // panel. Exercise selection and search there as a regression guard.

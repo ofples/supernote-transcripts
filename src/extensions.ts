@@ -3,6 +3,7 @@ import type {
   PageProcessorExtension, SourceProcessorExtension, TranscriptsExtension,
 } from "./extension-api";
 import { validPromptFileRef } from "./prompt-diagram-contracts.mjs";
+import { checkedUiContributions, validateUiFieldValues } from "./extension-ui-contracts";
 
 const ID = /^[a-z][a-z0-9-]{0,79}$/;
 const text = (value: unknown, maximum: number) => typeof value === "string" && !!value.trim() && value.length <= maximum;
@@ -54,7 +55,7 @@ export function frozen<T>(value:T):T {
   }
   return value;
 }
-type Entry = { definition: TranscriptsExtension; builtin: boolean; token: object };
+type Entry = { definition: TranscriptsExtension; builtin: boolean; token: object; registration:number };
 export interface ResolvedProcessor<T extends PageProcessorExtension|SourceProcessorExtension> {
   definition:T;
   settings:Readonly<ExtensionSettings>;
@@ -68,6 +69,10 @@ export interface ResolvedProcessor<T extends PageProcessorExtension|SourceProces
 export class ExtensionRegistry {
   private entries=new Map<string,Entry>();
   private disposed=false;
+  private sequence=0;
+  private listeners=new Set<()=>void>();
+  subscribe(listener:()=>void){this.assertOpen();this.listeners.add(listener);return ()=>this.listeners.delete(listener);}
+  private emit(){for(const listener of [...this.listeners])try{listener();}catch{/* Isolate a consumer's lifecycle failure. */}}
   register(definition:TranscriptsExtension,builtin=false):()=>void {
     this.assertOpen();
     if(!definition||!ID.test(definition.id)||!text(definition.version,80)||!/^[a-zA-Z0-9][a-zA-Z0-9._+-]*$/.test(definition.version)||!text(definition.name,120)||
@@ -75,6 +80,8 @@ export class ExtensionRegistry {
       definition.validateSettings!==undefined&&typeof definition.validateSettings!=="function")throw Error("Invalid extension manifest.");
     if(this.entries.has(definition.id))throw Error(`An extension already owns id ${definition.id}.`);
     if(definition.defaults!==undefined)extensionSettings(definition.defaults);
+    if(definition.kind==="input"&&definition.ui?.settings?.placements.some(place=>place!=="settings"))throw Error("File input settings contribute only to global Settings.");
+    if(definition.kind!=="source"&&definition.ui?.actions?.some(action=>action.intent==="open-source-processor"))throw Error("Only source processors can contribute a source processing action.");
     if(definition.kind==="input"){
       if(!Array.isArray(definition.extensions)||!definition.extensions.length||definition.extensions.length>30||
         definition.extensions.some(ext=>typeof ext!=="string"||!/^(?:\.[a-z0-9][a-z0-9-]{0,15}){1,3}$/.test(ext))||
@@ -95,12 +102,13 @@ export class ExtensionRegistry {
     }else if(definition.kind==="source"){
       if(definition.output!=="copy"||typeof definition.prepare!=="function"||definition.process!==undefined&&typeof definition.process!=="function")throw Error("Invalid source processor extension.");
     }else throw Error("Unknown extension kind.");
-    const copied=Object.freeze({...definition,...(definition.defaults?{defaults:frozen(extensionSettings(definition.defaults))}:{}),
+    const copied=Object.freeze({...definition,...(definition.ui!==undefined?{ui:checkedUiContributions(definition.ui)}:{}),...(definition.defaults?{defaults:frozen(extensionSettings(definition.defaults))}:{}),
       ...(definition.kind==="input"?{extensions:Object.freeze([...definition.extensions]),platforms:Object.freeze([...definition.platforms])}:{}),
       ...(definition.kind==="page"&&definition.responseFeatures?{responseFeatures:Object.freeze([...definition.responseFeatures])}:{})}) as TranscriptsExtension;
-    const token={};this.entries.set(copied.id,{definition:copied,builtin,token});
+    const token={};this.entries.set(copied.id,{definition:copied,builtin,token,registration:++this.sequence});
+    this.emit();
     let removed=false;
-    return ()=>{if(!removed&&this.entries.get(copied.id)?.token===token){this.entries.delete(copied.id);removed=true;}};
+    return ()=>{if(!removed&&this.entries.get(copied.id)?.token===token){this.entries.delete(copied.id);removed=true;this.emit();}};
   }
   list():ExtensionDescription[]{
     return [...this.entries.values()].map(({definition:d,builtin})=>({id:d.id,version:d.version,name:d.name,kind:d.kind,builtin,...(d.description?{description:d.description}:{})}));
@@ -111,6 +119,7 @@ export class ExtensionRegistry {
   }
   isBuiltin(id:string){return this.get(id).builtin;}
   definition(id:string){return this.get(id).definition;}
+  registration(id:string){return this.get(id).registration;}
   assertRegistered(definition:TranscriptsExtension){
     if(this.get(definition.id).definition!==definition)throw Error(`Extension ${definition.name} was replaced during processing.`);
   }
@@ -131,6 +140,7 @@ export class ExtensionRegistry {
     const entry=this.get(id);
     if(entry.definition.kind!=="source")throw Error("Choose a registered source processor.");
     const config=this.configuration(id,global,local,options);
+    if(config.enabled===false)throw Error(`${entry.definition.name} is disabled. Enable it before running.`);
     return await this.resolve(entry,config,resolvePrompt) as ResolvedProcessor<SourceProcessorExtension>;
   }
   configuration(id:string,global:Record<string,ExtensionConfiguration>={},local:Record<string,ExtensionConfiguration>={},override?:ExtensionConfiguration):ExtensionConfiguration {
@@ -138,9 +148,10 @@ export class ExtensionRegistry {
     const a=checkedExtensionConfiguration(global[id]??{}),b=checkedExtensionConfiguration(local[id]??{}),c=checkedExtensionConfiguration(override??{});
     const config={enabled:d.kind==="page"?(d.enabledByDefault??false):true,...a,...b,...c,settings:extensionSettings({...d.defaults,...a.settings,...b.settings,...c.settings})};
     d.validateSettings?.(frozen(config.settings));
+    validateUiFieldValues(d.ui?.settings?.fields,config);
     return config;
   }
-  dispose(){this.disposed=true;this.entries.clear();}
+  dispose(){this.disposed=true;this.entries.clear();this.emit();this.listeners.clear();}
   private get(id:string):Entry {
     this.assertOpen();const entry=this.entries.get(id);
     if(!entry)throw Error(`Extension ${id} is unavailable. Enable its provider and retry.`);

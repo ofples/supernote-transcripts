@@ -340,6 +340,7 @@ export interface QueueEstimate {
   requests: number;
 }
 export interface Controller {
+  readonly extensionUi?:import("./extension-ui").ExtensionUiController;
   sourceFormat?(path:string):string|undefined;
   readonly documentInputsAvailable?:boolean;
   readonly sharedSettingsIssues?: { ruleId: string; name: string; fields: string[]; reason: string }[];

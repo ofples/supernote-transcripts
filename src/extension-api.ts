@@ -56,6 +56,84 @@ export interface ExtensionManifest {
   defaults?: ExtensionSettings;
   /** Throw a useful error for invalid options. Called before any model request. */
   validateSettings?(settings: Readonly<ExtensionSettings>): void;
+  /** Host-rendered contributions, with an optional lifecycle-managed custom settings view. */
+  ui?: ExtensionUiContributions;
+}
+
+export type ExtensionUiPlacement = "settings" | "source-settings" | "details" | "source-row";
+export interface ExtensionUiContext { view:ExtensionUiPlacement; source?:string; ruleId?:string }
+export interface ExtensionActionContext extends ExtensionUiContext {
+  readonly format?:string;
+  readonly outputPath?:string;
+  readonly sourceKind?:"file"|"folder";
+  readonly hasTranscript:boolean;
+  readonly complete:boolean;
+  readonly busy:boolean;
+  readonly aiEnabled:boolean;
+  readonly signal:AbortSignal;
+}
+export type ExtensionSettingField = {
+  key:string; label:string; description?:string; advanced?:boolean;
+  placements?:readonly ("settings"|"source-settings")[];
+} & (
+  {type:"boolean"} |
+  {type:"text"|"textarea";maxLength?:number;placeholder?:string} |
+  {type:"number";min?:number;max?:number;step?:number} |
+  {type:"select";options:readonly {value:string;label:string}[]}
+);
+export interface ExtensionSettingsContribution {
+  placements:readonly ("settings"|"source-settings")[];
+  title?:string;
+  order?:number;
+  enabledControl?:boolean;
+  fields?:readonly ExtensionSettingField[];
+  prompt?:{label?:string;scope?:"recognition"|"cleanup"|"diagram"|"digest"};
+}
+export type ExtensionActionIntent = "open-cleanup"|"open-diagrams"|"open-source-processor";
+export interface ExtensionUiAction {
+  id:string; label:string; icon?:string; order?:number;
+  placements:readonly ("source-settings"|"details"|"source-row")[];
+  requires?:readonly ("file"|"transcript"|"complete"|"idle"|"ai")[];
+  /** A host workflow opens first; a paid request is not implied by showing the action. */
+  intent?:ExtensionActionIntent;
+  available?(context:Readonly<ExtensionActionContext>):{visible?:boolean;disabledReason?:string};
+  run?(context:Readonly<ExtensionActionContext>):Promise<void>|void;
+}
+export interface ExtensionSettingsViewContext {
+  readonly configuration:Readonly<ExtensionConfiguration>;
+  readonly signal:AbortSignal;
+  /** Update the host draft. The surrounding Save/Cancel controls own persistence. */
+  update(configuration:ExtensionConfiguration):void;
+}
+export interface ExtensionSettingsView {
+  id:string; title:string; description?:string;
+  render(container:HTMLElement,context:ExtensionSettingsViewContext):void|(()=>void)|Promise<void|(()=>void)>;
+}
+export interface ExtensionUiContributions {
+  settings?:ExtensionSettingsContribution;
+  actions?:readonly ExtensionUiAction[];
+  settingsViews?:readonly ExtensionSettingsView[];
+}
+export interface ExtensionUiActionDescription {
+  id:string;label:string;icon?:string;order?:number;disabledReason?:string;
+}
+export interface ExtensionUiItem extends ExtensionDescription {
+  registration:number;
+  issue?:string;
+  settings?:ExtensionSettingsContribution;
+  configuration:ExtensionConfiguration;
+  inheritedConfiguration:ExtensionConfiguration;
+  localConfiguration?:ExtensionConfiguration;
+  actions:readonly ExtensionUiActionDescription[];
+  settingsViews:readonly {id:string;title:string;description?:string}[];
+}
+export interface ExtensionUiActionResult {intent?:ExtensionActionIntent;extensionId:string;source?:string}
+export interface ExtensionUiHostV1 {
+  readonly apiVersion:1;
+  snapshot(context:ExtensionUiContext):readonly ExtensionUiItem[];
+  invoke(extensionId:string,actionId:string,context:ExtensionUiContext,registration?:number):Promise<ExtensionUiActionResult>;
+  mountView(extensionId:string,viewId:string,container:HTMLElement,configuration:ExtensionConfiguration,
+    update:(configuration:ExtensionConfiguration)=>void,signal:AbortSignal,registration?:number):Promise<()=>void>;
 }
 export interface InputReaderContext {
   platform: ExtensionPlatform;
@@ -123,6 +201,7 @@ export interface SourceProcessorRunOptions {
 export interface TranscriptsExtensionsV1 {
   readonly apiVersion: 1;
   readonly capabilities: readonly ["file-inputs", "page-processors", "source-processors"];
+  readonly ui?:ExtensionUiHostV1;
   register(extension: TranscriptsExtension): () => void;
   list(): readonly ExtensionDescription[];
   /** Device-local configuration. Overrides use the exact configured rule.source path. */

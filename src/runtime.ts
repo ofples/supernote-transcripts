@@ -1,11 +1,16 @@
 import { Plugin, Platform, requestUrl, Notice, parseYaml } from "obsidian";
 import { VaultPromptLibrary } from "./vault-prompt-library";
 import { ExtensionRegistry, checkedExtensionConfiguration, checkedExtensionConfigurations, checkedProcessorText, checkedProcessorImage, frozen } from "./extensions";
-import { diagramsExtension, cleanupExtension, summaryExtension } from "./builtin-extensions";
+import { createBuiltinInputs, diagramsExtension, cleanupExtension, summaryExtension } from "./builtin-extensions";
+import { cleanupCopyOptions, managedCleanupPages, managedCleanupPrompt } from "./builtins/cleanup";
+import { checkedDiagramImageSettings, DEFAULT_DIAGRAM_IMAGE_SETTINGS, DEFAULT_DIAGRAM_REFINEMENT_PROMPT, diagramEntries, diagramMode, diagramRecipePayload, hasDiagramIssue, rebaseDiagramLinks, replaceDiagram } from "./builtins/diagrams";
 import { guardedInput } from "./extension-input";
 import { preparePage, processPage } from "./page-processing";
 import { processDiagramPage } from "./diagram-page-processor";
-import type { ExtensionConfiguration, TranscriptsExtensionsV1, FileInputExtension, SourceProcessorRunOptions, PageProcessingContext } from "./extension-api";
+import { createExtensionUiHost, effectiveExtensionConfiguration } from "./extension-ui-host";
+import { hasLegacyConfiguration } from "./builtins/configuration";
+import type { ExtensionUiController } from "./extension-ui";
+import type { ExtensionConfiguration, TranscriptsExtensionsV1, SourceProcessorRunOptions, PageProcessingContext } from "./extension-api";
 import type { ResolvedProcessor } from "./extensions";
 import type { PageProcessorExtension, SourceProcessorExtension } from "./extension-api";
 import { createDiagramWorkflow } from "./diagram-workflow";
@@ -13,7 +18,7 @@ import { createOpenAIImageProvider } from "./diagram-image-provider";
 import { cropDiagram, diagramCacheKey } from "./diagrams";
 import { SharedDiagramJobs } from "./diagram-job-journal";
 import type { PromptFileRef, PromptFileScope } from "./prompt-files";
-import { validPromptBindings, validPromptFileSnapshot, validDiagramSettings, diagramBlock, diagramAttachmentLink, validDiagramRegions, ordinaryVaultPath } from "./prompt-diagram-contracts.mjs";
+import { validPromptBindings, validPromptFileSnapshot, validDiagramSettings, diagramBlock, validDiagramRegions, ordinaryVaultPath } from "./prompt-diagram-contracts.mjs";
 import type {
   ConfigV1,
   Profile,
@@ -41,9 +46,7 @@ import type {
 } from "./types";
 import { automaticCheckOptions, automaticPageIds, automaticPolicyKey, descriptorCheckMode, validateAutomaticCheck } from "./automatic-check";
 import { digestPreferencesForOutput, validateDigestCategoryName } from "./digest-preferences";
-import { AndroidReadOnlySource } from "./reader";
-import { DesktopReadOnlySource, desktopDocumentRevision, listDesktopDocuments } from "./desktop-reader";
-import { ImageReadOnlySource } from "./image-reader";
+import { listDesktopDocuments } from "./desktop-reader";
 import { EMBEDDED_TEXT_RECIPE, sourceFormat, transcriptFilename } from "./source-formats.mjs";
 import { DAILY_DIGEST_MAX_EXCERPT, DAILY_DIGEST_SNAPSHOT_DAYS, enableDailyDigest, retryDailyDigest as retryDigest, runDailyDigest, type DailyDigestRunOptions, type DailyDigestSettings } from "./daily-digest";
 import { DigestWorkflowEngine, defaultDigestWorkflowSettings, normalizeDigestWorkflowSettings, type DigestWorkflowSettings, type DigestWorkflowScope, type DigestWorkflowInput, type DigestWorkflowRun, type DigestWorkflowState } from "./digest-workflow";
@@ -69,7 +72,7 @@ import { RecognitionFailure, isRecognitionFailure, completedResponse, normalizeP
 import { GENERAL_TRANSCRIPTION_PROMPT, TRANSCRIPTION_RESPONSE_RULES, GROUP_RESPONSE_RULES, DIAGRAM_RESPONSE_RULES, recognitionPrompt, resolveFormatting, handwritingFormattingPrompt, reconciliationInstructions, CONTINUE_PAGE_TEXT, EMPTY_PAGE_TEXT } from "./prompts.mjs";
 import { captureMarkdownEdits, mergePageEdits, validateReconciledText } from "./edit-reconciliation.mjs";
 import { qualitySettings, planRecognitionGroups, contextPages } from "./quality.mjs";
-import { cleanupInput, cleanupPages, DEFAULT_CLEANUP_PROMPT, stripPageComments, protectManualText, restoreManualSection } from "./cleanup.mjs";
+import { DEFAULT_CLEANUP_PROMPT, stripPageComments, protectManualText, restoreManualSection } from "./cleanup.mjs";
 import { restorePath, readRestore, writeRestore, restoredState } from "./restore";
 import { inspectStorage, cleanStorage } from "./storage";
 import { pageTextLayer, displayedPageText } from "./provenance.mjs";
@@ -198,14 +201,18 @@ export default class SupernoteTranscripts extends Plugin implements Controller {
   private disposed = false;
   private registry?:ExtensionRegistry;
   private extensionApi?:TranscriptsExtensionsV1;
+  private extensionUiAdapter?:ExtensionUiController;
   private extensionSettingsWrites:Promise<void>=Promise.resolve();
   private extensionAbort=new AbortController();
   private sourceRecipes=new Map<string,string>();
   private pageExtensionOperations=new Set<AbortController>();
   private vaultPrompts?: VaultPromptLibrary;
   private cropDiagramImage = cropDiagram;
-  private pdfReaderModule?: Promise<typeof import("./pdf-reader")>;
-  private pdfReader?: import("./pdf-reader").PdfReadOnlySource;
+  private readonly builtinInputs = createBuiltinInputs({
+    androidFileSystem: () => (this.app.vault.adapter as any).fs,
+    isActiveRun: () => this.progress.running,
+    isDisposed: () => this.disposed,
+  });
   private digestWork?: Promise<void>;
   private workflowEngine?: DigestWorkflowEngine;
   private workflowStateFile?: DigestStateFile;
@@ -832,33 +839,14 @@ export default class SupernoteTranscripts extends Plugin implements Controller {
     if(this.disposed||this.extensionAbort.signal.aborted)throw Error("The Transcripts extension host has closed.");
     if(this.registry)return this.registry;
     const host=this.registry=new ExtensionRegistry();
-    const register=(definition:FileInputExtension)=>host.register(definition,true);
-    register({id:"supernote",version:"snt-0.7.1-native-1",name:"Supernote notebooks",kind:"input",extensions:[".note"],platforms:["desktop","nomad"],preview:"image",
-      createReader:context=>{
-        if(context.platform==="desktop")return new DesktopReadOnlySource(require("fs").promises,context.reportProgress);
-        const fs=(this.app.vault.adapter as any).fs;
-        if(!fs?.stat||!fs?.readdir||!fs?.getUri)throw Error("This Obsidian version has no compatible Android file interface.");
-        return new AndroidReadOnlySource(fs,context.reportProgress);
-      }});
-    register({id:"pdf",version:"1",name:"PDF documents",kind:"input",extensions:[".pdf"],platforms:["desktop"],preview:"image",content:"mixed",
-      createReader:context=>{
-        const fs=require("fs").promises;
-        return {list:(folder,recursive,exclude)=>listDesktopDocuments(fs,folder,recursive,exclude,path=>/\.pdf$/i.test(path)),
-          revision:path=>desktopDocumentRevision(fs,path),open:async(path,options)=>{
-            const {PdfReadOnlySource}=await(this.pdfReaderModule??=import("./pdf-reader"));
-            if(this.disposed)throw Error("The plugin was closed while opening this PDF.");
-            const reader=this.pdfReader??=new PdfReadOnlySource(fs,(stage,detail)=>{if(!this.disposed&&this.progress.running)context.reportProgress(stage,detail);});
-            return reader.open(path,options);
-          }};
-      }});
-    register({id:"image",version:"1",name:"Images",kind:"input",extensions:[".png",".jpg",".jpeg",".webp"],platforms:["desktop"],preview:"image",
-      createReader:()=>new ImageReadOnlySource(require("fs").promises)});
+    for (const definition of this.builtinInputs.definitions) host.register(definition, true);
     host.register(diagramsExtension,true);host.register(cleanupExtension,true);host.register(summaryExtension,true);
     return host;
   }
   get extensions():TranscriptsExtensionsV1 {
     return this.extensionApi??=Object.freeze({apiVersion:1 as const,
       capabilities:["file-inputs","page-processors","source-processors"] as const,
+      ui:this.extensionUi,
       register:(definition:import("./extension-api").TranscriptsExtension)=>{
         if(this.task||this.workflowRunning)throw Error("Wait for current work before registering an extension.");
         const dispose=this.extensionHost.register(definition);
@@ -876,9 +864,17 @@ export default class SupernoteTranscripts extends Plugin implements Controller {
         });
         this.extensionSettingsWrites=work.catch(()=>{});return work;
       },
-      configuration:(id:string,source?:string)=>this.extensionHost.configuration(id,this.config.extensions??{},this.extensionRule(source)?.extensions??{}),
+      configuration:(id:string,source?:string)=>effectiveExtensionConfiguration(this.extensionHost,id,this.config,this.extensionRule(source)),
       processSource:(id:string,source:string,options?:SourceProcessorRunOptions)=>this.processSourceExtension(id,source,options),
     });
+  }
+  get extensionUi():ExtensionUiController {
+    return this.extensionUiAdapter??=createExtensionUiHost({registry:this.extensionHost,
+      config:()=>this.config,notebook:source=>this.displayStore.notebooks[source],format:source=>this.sourceFormat(source),
+      busy:()=>this.initializing||!!this.task||this.workflowRunning||this.progress.running,
+      aiEnabled:()=>this.aiEnabled,blocked:()=>this.stateStorageIssue??this.supportStorageIssue,
+      disposed:()=>this.disposed,signal:this.extensionAbort.signal,
+      processSource:(id,source,options)=>this.processSourceExtension(id,source,options)});
   }
   private extensionRule(source?:string){
     if(source===undefined)return undefined;
@@ -889,17 +885,28 @@ export default class SupernoteTranscripts extends Plugin implements Controller {
   private async configureExtension(id:string,value:ExtensionConfiguration,source?:string){
     this.assertStateReady();
     if(this.task||this.workflowRunning||this.disposed)throw Error("Wait for active work before changing extension options.");
-    if(this.extensionHost.isBuiltin(id))throw Error("Use the existing source or general settings for this built-in extension.");
     const definition=this.extensionHost.definition(id);
     const config=checkedExtensionConfiguration(value),rule=this.extensionRule(source),target=rule??this.config;
+    if(hasLegacyConfiguration(id)){
+      if(config.promptFile)await this.promptFiles.resolve(config.promptFile,id==="diagrams"?"diagram":"cleanup");
+      this.extensionHost.assertRegistered(definition);
+      if(this.extensionRule(source)!==rule)throw Error("The source changed before feature options could save.");
+      const rollback=this.extensionUi.stage([{id,configuration:config}],rule?{view:"source-settings",source:rule.source,ruleId:rule.id}:{view:"settings"});
+      try{await this.saveConfig();}catch(error){rollback();throw error;}
+      this.emit();return;
+    }
     if(this.extensionHost.definition(id).kind==="input"&&(source!==undefined||config.promptFile))throw Error("File input options are global; Markdown prompts belong to processing extensions.");
     this.extensionHost.configuration(id,this.config.extensions??{},rule?.extensions??{},config);
     if(config.promptFile)await this.promptFiles.resolve(config.promptFile);
     if(this.task||this.workflowRunning||this.disposed)throw Error("Active work started before extension options could save.");
     this.extensionHost.assertRegistered(definition);
     if(this.extensionRule(source)!==rule)throw Error("The source changed before extension options could save.");
-    const before=target.extensions;target.extensions={...before,[id]:config};
-    try{await this.saveConfig();}catch(error){target.extensions=before;throw error;}
+    const before=target.extensions,applied={...before,[id]:config};target.extensions=applied;
+    try{await this.saveConfig();}catch(error){
+      if(target.extensions===applied)target.extensions=before;
+      else if(target.extensions?.[id]===config){const remaining={...target.extensions};if(before?.[id])remaining[id]=before[id];else delete remaining[id];target.extensions=Object.keys(remaining).length?remaining:undefined;}
+      throw error;
+    }
     this.previewImages.clear();await this.closeReusableNotebooks();this.emit();
   }
   sourceFormat(path:string):string|undefined {
@@ -914,7 +921,7 @@ export default class SupernoteTranscripts extends Plugin implements Controller {
     return hasConfiguredScope(path,rules,candidate=>!!this.sourceFormat(candidate));
   }
   private async pageProcessors(source:string){
-    const rule=this.workRule(source),enabled=(rule?.diagrams?.mode??this.config.diagrams?.mode??"off")!=="off";
+    const rule=this.workRule(source),enabled=diagramMode(this.config.diagrams,rule?.diagrams)!=="off";
     return this.extensionHost.pages(this.config.extensions??{}, {...rule?.extensions,diagrams:{enabled}},async ref=>(await this.promptFiles.resolve(ref)).text);
   }
   private async effectivePageRecipe(source:string,base:string,processors?:ResolvedProcessor<PageProcessorExtension>[],outputHint?:string){
@@ -922,8 +929,7 @@ export default class SupernoteTranscripts extends Plugin implements Controller {
     const state=this.store.notebooks[source];
     const rule=this.workRule(source);
     const output=state?.outputOverride??outputHint??(state?.oneTime?state.output:rule?mirrorPath(source,rule):state?.output??"");
-    if(processors.some(p=>p.definition.id==="diagrams"))base=await hash(JSON.stringify([base,"diagram-extraction-v1",DIAGRAM_RESPONSE_RULES,
-      output.split("/").slice(0,-1).join("/"),this.diagramAttachmentsFolder]));
+    if(processors.some(p=>p.definition.id==="diagrams"))base=await hash(diagramRecipePayload(base,output,this.diagramAttachmentsFolder));
     const external=processors.filter(p=>p.definition.id!=="diagrams");
     const format=this.sourceFormat(source),input=format?this.extensionHost.definition(format):undefined;
     if(external.length||input&&!this.extensionHost.isBuiltin(input.id))base=await hash(JSON.stringify([base,"extensions-v1",input&&!this.extensionHost.isBuiltin(input.id)?[input.id,input.version,this.extensionHost.configuration(input.id,this.config.extensions??{}).settings]:null,external.map(p=>p.identity),
@@ -1178,9 +1184,7 @@ export default class SupernoteTranscripts extends Plugin implements Controller {
     this.disposed = true;
     this.extensionAbort.abort();
     this.registry?.dispose();
-    this.pdfReader?.clearIndexCache();
-    this.pdfReader = undefined;
-    void this.pdfReaderModule?.then(module => module.disposePdfRuntime()).catch(() => {});
+    this.builtinInputs.dispose();
     this.previewImages.clear();
     this.stop = true;
     void this.closeReusableNotebooks();
@@ -1229,24 +1233,14 @@ export default class SupernoteTranscripts extends Plugin implements Controller {
     return {profile,promptFile:snapshot};
   }
   get diagramImageSettings():DiagramImageSettings {
-    return clone(this.config.diagramImage??{endpoint:"https://api.openai.com/v1/images/edits",model:"gpt-image-1.5",dailyLimit:10});
+    return clone(this.config.diagramImage??DEFAULT_DIAGRAM_IMAGE_SETTINGS);
   }
   get diagramImageApiKey(){return localStorage.getItem(`${this.devicePrefix}:diagram-image-key`)??"";}
   set diagramImageApiKey(value:string){
     if(value.trim())localStorage.setItem(`${this.devicePrefix}:diagram-image-key`,value.trim());
     else localStorage.removeItem(`${this.devicePrefix}:diagram-image-key`);
   }
-  private checkedDiagramImageSettings(settings:DiagramImageSettings):DiagramImageSettings{
-    let url:URL;try{url=new URL(settings.endpoint);}catch{throw Error("Enter a valid image API endpoint.");}
-    if(url.protocol!=="https:"||url.username||url.password||url.search||url.hash||settings.endpoint.length>256)
-      throw Error("Use an HTTPS image endpoint without credentials or query parameters.");
-    if(typeof settings.model!=="string"||!settings.model.trim()||settings.model.length>120||/[\u0000-\u001f]/.test(settings.model))
-      throw Error("Enter an image model name within 120 characters.");
-    if(!Number.isSafeInteger(settings.dailyLimit)||settings.dailyLimit<0||settings.dailyLimit>1000)
-      throw Error("Choose a daily image request limit from 0 to 1,000.");
-    return {endpoint:settings.endpoint,model:settings.model.trim(),dailyLimit:settings.dailyLimit};
-  }
-  saveDiagramImageSettings(settings:DiagramImageSettings){this.config.diagramImage=this.checkedDiagramImageSettings(settings);}
+  saveDiagramImageSettings(settings:DiagramImageSettings){this.config.diagramImage=checkedDiagramImageSettings(settings);}
   private get diagramAttachmentsFolder(){
     const folder=this.config.diagramAttachmentsFolder??`${this.config.defaultOutput??TRANSCRIPTS_ROOT}/Attachments`;
     validateDestination(folder);
@@ -1254,7 +1248,7 @@ export default class SupernoteTranscripts extends Plugin implements Controller {
     return folder;
   }
   private diagramWorkflow(journal?:{jobs:SharedDiagramJobs;key:string},beforeImageRequest?:()=>Promise<void>){
-    const settings=this.checkedDiagramImageSettings(this.diagramImageSettings),key=this.diagramImageApiKey;
+    const settings=checkedDiagramImageSettings(this.diagramImageSettings),key=this.diagramImageApiKey;
     const provider=key?createOpenAIImageProvider({apiKey:key,endpoint:settings.endpoint,requestUrl:async(url,options)=>{
       const request=new Request(url,options),body=await request.arrayBuffer();
       await beforeImageRequest?.();
@@ -1277,34 +1271,19 @@ export default class SupernoteTranscripts extends Plugin implements Controller {
       }});
   }
   diagramEntries(source:string):TranscriptDiagram[]{
-    const state=this.store.notebooks[source];if(!state)return [];
-    return state.desired.flatMap(page=>state.pages[page.id]?.fingerprint===page.fingerprint
-      ?(state.pages[page.id].recognition?.diagrams??[]).map(diagram=>clone(state.diagramOverrides?.[`${page.id}/${diagram.id}`]??diagram)):[]);
-  }
-  private hasDiagramIssue(state:NotebookState){
-    return state.desired.some(page=>state.pages[page.id]?.fingerprint===page.fingerprint&&
-      (!!state.pages[page.id].recognition?.diagramIssue||Object.values(state.diagramOverrides??{}).some(item=>item.pageId===page.id&&item.fingerprint===page.fingerprint&&!!item.issue)));
-  }
-  private rebaseDiagramLinks(state:NotebookState,text:string,destination:string){
-    if(destination===state.output)return text;
-    const paths=new Set(state.desired.flatMap(page=>[
-      ...(state.pages[page.id]?.recognition?.diagrams??[]),
-      ...Object.values(state.diagramOverrides??{}).filter(item=>item.pageId===page.id),
-    ]).flatMap(item=>[item.originalPath,...(item.generatedPath?[item.generatedPath]:[])]));
-    for(const path of paths)for(const image of [true,false])text=text.split(diagramAttachmentLink(path,state.output,image)).join(diagramAttachmentLink(path,destination,image));
-    return text;
+    return diagramEntries(this.store.notebooks[source]);
   }
   private async generateDiagram(source:string,record:TranscriptDiagram,explicitRetry=false,preferGenerated=false,ownsClaim?:()=>Promise<boolean>){
     if(!explicitRetry&&(record.generatedPath||record.issue&&!record.generationPending))return record;
     try{
       const previous=record.jobId?this.store.diagramJobs?.[record.jobId]:undefined;
-      const builtin="Refine this diagram for readability. Preserve every label, connection, direction and meaning. Do not add facts, infer missing labels or change its structure. Keep uncertain or illegible content uncertain.";
+      const builtin=DEFAULT_DIAGRAM_REFINEMENT_PROMPT;
       const retained=previous&&!(explicitRetry&&previous.status==="complete")?previous:undefined;
       const snapshot=retained?.prompt??await this.resolveFilePrompt("diagram",source)??{
         path:`${this.paths.prompts}/Built-in diagram refinement.md`,text:builtin,hash:await hash(builtin)};
       await this.rememberPromptSnapshot(snapshot);
       // A resumed job keeps its original provider and model as well as prompt.
-      const settings=this.checkedDiagramImageSettings({...this.diagramImageSettings,...(retained?{model:retained.model,
+      const settings=checkedDiagramImageSettings({...this.diagramImageSettings,...(retained?{model:retained.model,
         endpoint:typeof retained.options?.endpoint==="string"?retained.options.endpoint:this.diagramImageSettings.endpoint}:{})});
       if(settings.endpoint!==this.diagramImageSettings.endpoint)return {...record,issue:"This diagram used a different image endpoint. Restore that endpoint before retrying this job."};
       const io=this.sharedIO();let journal:{jobs:SharedDiagramJobs;key:string}|undefined;
@@ -1327,30 +1306,13 @@ export default class SupernoteTranscripts extends Plugin implements Controller {
       const result=await this.diagramWorkflow(journal,async()=>{
         if(this.disposed||!this.active||!this.aiEnabled||!this.workSelected(source)||
           (!explicitRetry&&(this.stop||this.sourcePaused(source))))throw Error("Diagram generation paused before sending. Retry when ready.");
-        if(!explicitRetry&&(this.workRule(source)?.diagrams?.mode??this.config.diagrams?.mode??"off")!=="generate")
+        if(!explicitRetry&&diagramMode(this.config.diagrams,this.workRule(source)?.diagrams)!=="generate")
           throw Error("Image generation was disabled before sending. The original diagram was preserved.");
         if(!expectedRevision||await this.reader().revision(source)!==expectedRevision||ownsClaim&&!await ownsClaim())
           throw Error("The source or shared ownership changed before sending. Update it before retrying this diagram.");
       }).generate(record,{promptSnapshot:snapshot,settings,preferGenerated,explicitRetry});
       this.assertStateReady();return result;
     }catch(error){this.assertStateReady();return {...record,issue:readable(error).slice(0,4000)};}
-  }
-  private replaceDiagram(state:NotebookState,previous:TranscriptDiagram,next:TranscriptDiagram){
-    const page=state.pages[previous.pageId];
-    if(!page||page.fingerprint!==previous.fingerprint)throw Error("This diagram's page changed. Update the source before choosing a version.");
-    const oldBlock=diagramBlock(previous,state.output),newBlock=diagramBlock(next,state.output);
-    if(oldBlock!==newBlock){
-      const descriptor=state.desired.find(item=>item.id===previous.pageId)!;
-      const displayed=displayedPageText(state,descriptor).text;
-      if(displayed.split(oldBlock).length!==2){
-        next={...previous,
-          issue:"The diagram link was edited in the transcript. Your text was preserved. Restore the original link before choosing a version."};
-      }else{
-        const text=displayed.replace(oldBlock,newBlock);
-        (state.editedPages??={})[previous.pageId]={fingerprint:page.fingerprint,baseText:pageBody(page.text),text};
-      }
-    }
-    (state.diagramOverrides??={})[`${previous.pageId}/${previous.id}`]=clone(next);
   }
   private async diagramAction(source:string,pageId:string,id:string,action:(record:TranscriptDiagram,ownsClaim:()=>Promise<boolean>)=>Promise<TranscriptDiagram>){
     return this.transcriptRecovery(async()=>{
@@ -1372,7 +1334,7 @@ export default class SupernoteTranscripts extends Plugin implements Controller {
         const before=clone(state),next=clone(state),updated=await action(diagram,async()=>!lost&&(!shared||!lease||await shared.checkLease(lease)));
         if(await this.reader().revision(source)!==state.revision||lost||shared&&lease&&!await shared.checkLease(lease))
           throw Error("The source or ownership changed. The diagram result was saved; update the source before publishing it.");
-        this.replaceDiagram(next,diagram,updated);
+        replaceDiagram(next,diagram,updated,pageBody);
         await this.publish(next,before,sharedId);
         this.store.notebooks[source]=next;await this.persist();
       }finally{
@@ -1864,6 +1826,12 @@ export default class SupernoteTranscripts extends Plugin implements Controller {
         const ref=target.promptFiles?.[scope];if(!ref)continue;
         const resolved=await this.promptFiles.resolve(ref,scope);
         target.promptFiles![scope]={path:resolved.path,...(resolved.id?{id:resolved.id}:{})};
+      }
+      const registered=new Map(this.extensionHost.list().map(item=>[item.id,this.extensionHost.definition(item.id)]));
+      for(const target of [this.config,...this.config.rules])for(const [id,value] of Object.entries(target.extensions??{})){
+        const definition=registered.get(id);if(!definition)continue;
+        definition.validateSettings?.(frozen({...definition.defaults,...value.settings}));
+        if(value.promptFile)await this.promptFiles.resolve(value.promptFile,definition.ui?.settings?.prompt?.scope);
       }
       if(this.config.promptFiles?.digest){
         const resolved=await this.promptFiles.resolve(this.config.promptFiles.digest,"digest");
@@ -2821,7 +2789,7 @@ export default class SupernoteTranscripts extends Plugin implements Controller {
         .filter(
           (s) =>
             this.workSelected(s.source) &&
-            (["failed", "conflict"].includes(s.status)||s.desired.some(p=>s.pageIssues?.[p.id]?.fingerprint===p.fingerprint&&s.pageIssues[p.id].status==="failed")||!!s.legacyPageFailure||!!s.executionIssue||this.hasDiagramIssue(s)),
+            (["failed", "conflict"].includes(s.status)||s.desired.some(p=>s.pageIssues?.[p.id]?.fingerprint===p.fingerprint&&s.pageIssues[p.id].status==="failed")||!!s.legacyPageFailure||!!s.executionIssue||hasDiagramIssue(s)),
         )
         .map((s) => s.source),
     };
@@ -3303,7 +3271,7 @@ export default class SupernoteTranscripts extends Plugin implements Controller {
       );
     else {
       const failed = Object.keys(this.store.sourceIssues??{}).length + Object.values(this.store.notebooks).filter(
-        (n) => ["failed","conflict"].includes(n.status)||n.desired.some(p=>n.pageIssues?.[p.id]?.fingerprint===p.fingerprint&&n.pageIssues[p.id].status==="failed")||this.hasDiagramIssue(n),
+        (n) => ["failed","conflict"].includes(n.status)||n.desired.some(p=>n.pageIssues?.[p.id]?.fingerprint===p.fingerprint&&n.pageIssues[p.id].status==="failed")||hasDiagramIssue(n),
       ).length;
       this.stage(
         failed ? "Needs attention" : this.store.queue.length ? "Batch saved" : "Current",
@@ -3358,7 +3326,7 @@ export default class SupernoteTranscripts extends Plugin implements Controller {
       entry.run ??= (admitted?.status !== "current" ? admitted?.promptRun : undefined) ?? await this.promptRun(entry.path,entry.profileId);
       const resolved = await this.profile(entry.profileId,entry.run);
       const diagramSettings={preferGenerated:false,...this.config.diagrams,...rule.diagrams,
-        mode:rule.diagrams?.mode??this.config.diagrams?.mode??"off"};
+        mode:diagramMode(this.config.diagrams,rule.diagrams)};
       const processors=await this.pageProcessors(entry.path),pageExtensions=processors.filter(p=>p.definition.id!=="diagrams");
       const extensionSignature=JSON.stringify([this.config.extensions,rule.extensions]);
       const assertExtensions=()=>{
@@ -3890,7 +3858,7 @@ export default class SupernoteTranscripts extends Plugin implements Controller {
           this.stage("Refining diagram",`${entry.relative} — ${diagram.id}`);
           const updated=await this.generateDiagram(entry.path,diagram,false,diagramSettings.preferGenerated===true,
             async()=>mayStart()&&(!shared||!lease||await shared.checkLease(lease)));
-          this.replaceDiagram(state,diagram,updated);
+          replaceDiagram(state,diagram,updated,pageBody);
           await this.persist();
         }
       }
@@ -4456,14 +4424,14 @@ export default class SupernoteTranscripts extends Plugin implements Controller {
     const rebased = { ...state.editedPages };
     for (const page of state.desired) {
       const displayed = displayedPageText(state, page).text;
-      const text = this.rebaseDiagramLinks(state, displayed, destination);
+      const text = rebaseDiagramLinks(state, displayed, destination);
       if (text !== displayed) rebased[page.id] = { fingerprint: rebased[page.id]?.fingerprint ?? page.fingerprint,
         baseText: rebased[page.id]?.baseText ?? pageBody(pageTextLayer(state, page).text), text };
     }
     if (before !== undefined) {
       await this.ensureFolder(destination);
       const adapter = this.app.vault.adapter;
-      const moved = this.rebaseDiagramLinks(state, before, destination);
+      const moved = rebaseDiagramLinks(state, before, destination);
       if (await adapter.exists(destination) || await adapter.read(originalPath) !== before)
         throw Error("The transcript or destination changed before moving. Its edits were preserved.");
       await adapter.rename(originalPath, destination);
@@ -4878,8 +4846,7 @@ export default class SupernoteTranscripts extends Plugin implements Controller {
   }
   private async processSourceExtension(id:string,source:string,options:SourceProcessorRunOptions={}){
     if(id==="cleanup"){
-      if(options.settings!==undefined)throw Error("Use the existing cleanup options for this extension.");
-      await this.cleanupDocument(source,{saveCopy:true,copyPath:options.copyPath,model:options.model,promptFile:options.promptFile});
+      await this.cleanupDocument(source,cleanupCopyOptions(options));
       return;
     }
     const definition=this.extensionHost.definition(id);
@@ -4952,9 +4919,7 @@ export default class SupernoteTranscripts extends Plugin implements Controller {
         source,format:state.documentFormat??"supernote",markdown:current,pages:state.desired,settings:{},
         prompt:promptFile?.text??template?.text??this.config.cleanupPrompt,signal:this.extensionAbort.signal,
       });
-      const prompt=cleanupInput(state,current,resolved.profile.prompt,resolved.reference,{defaultPrompt,extraInstructions:options.extraInstructions})+
-        "\n\nPreserve every diagram Markdown image, its link destination, its AI-generated label and original-diagram link exactly in the same page and reading-order position. Do not describe or invent diagram content; only its existing textual context is available.";
-      if(prompt.length>400000)throw Error("This document and its references exceed the single-pass cleanup size limit. No request was sent.");
+      const prompt=managedCleanupPrompt(state,current,resolved.profile.prompt,resolved.reference,defaultPrompt,options.extraInstructions);
       const cleanupRecipe=`cleanup:${await hash(JSON.stringify([resolved.recipe,cleanupProfile.model,prompt]))}`;
       const assertCurrent=async()=>{
         if(this.store.notebooks[source]!==original||signatureNow()!==signature||(await this.profile(rule.profileId)).recipe!==resolved.recipe||await reader.revision(source)!==revision||await this.app.vault.adapter.read(state.output)!==current)
@@ -4968,12 +4933,7 @@ export default class SupernoteTranscripts extends Plugin implements Controller {
         const request={targets:state.desired,images:[] as {label:string;image:string}[],prompt,textOnly:true,usedModel:cleanupProfile.model,maxOutputTokens:Math.min(128000,Math.max(8192,Math.ceil(current.length/2)+8192))};
         const raw=await this.transcribe("",1,cleanupProfile,resolved.reference,source,cleanupRecipe,async()=>{await assertCurrent();if(lost||shared&&lease&&!await shared.checkLease(lease))throw Error("Another device took priority. No cleanup request was sent.");if(explicitCopy!==undefined&&await this.app.vault.adapter.exists(explicitCopy))throw Error("The cleanup copy destination already exists. Choose a new path.");return true;},undefined,request);
         if(raw===null){this.stage("Cleanup cancelled","No cleanup was sent. Your transcript is unchanged.");return;}
-        const cleaned=cleanupPages(raw,state,current);
-        for(const diagram of this.diagramEntries(source)){
-          const block=diagramBlock(diagram,state.output),previous=displayedPageText(state,state.desired.find(page=>page.id===diagram.pageId)!).text;
-          if(previous.includes(block)&&previous.split(block).length!==cleaned[diagram.pageId].text.split(block).length)
-            throw Error("Cleanup changed or removed a diagram attachment. Your current transcript and images were preserved.");
-        }
+        const cleaned=managedCleanupPages(raw,state,current,this.diagramEntries(source));
         delete state.editedPages;
         delete state.editConflicts;
         state.cleanedPages=cleaned;
@@ -4992,7 +4952,7 @@ export default class SupernoteTranscripts extends Plugin implements Controller {
           if(explicitCopy!==undefined&&await this.app.vault.adapter.exists(copy))throw Error("The cleanup copy destination appeared while cleanup was running. Its current contents were preserved.");
           if(explicitCopy===undefined)while(await this.app.vault.adapter.exists(copy))copy=`${stem} (cleaned ${++n}).md`;
           await this.ensureFolder(copy);
-          await this.app.vault.create(copy,this.rebaseDiagramLinks(state,savedText,copy));
+          await this.app.vault.create(copy,rebaseDiagramLinks(state,savedText,copy));
           // A separate copy must not replace the canonical mirror's receipt.
           this.stage("Cleanup saved",`Cleaned copy: ${copy}`);
         } else {
