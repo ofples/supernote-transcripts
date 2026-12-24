@@ -93,7 +93,9 @@ export interface ConfigV1 {
   sharedPreferencesAncestors?: string[];
   sharedPreferencesPending?: boolean;
 }
+export type PageChoices = Record<string, { version: string; enabled: boolean }>;
 export interface TranscriptionOptions {
+  pageProcessors?: PageChoices;
   promptFile?: import("./prompt-files").PromptFileRef;
   recursive?: boolean;
   output?: string;
@@ -101,6 +103,7 @@ export interface TranscriptionOptions {
   prompt?: PromptRef;
 }
 export interface RecognitionRun {
+  pageProcessors?: PageChoices;
   profile: Profile;
   prompt?: PromptRef;
   promptFile?: PromptFileSnapshot;
@@ -118,6 +121,13 @@ export interface DiagramSettings {
   preferGenerated?: boolean;
 }
 export interface DiagramImageSettings { endpoint: string; model: string; dailyLimit: number }
+export interface DiagramReviewRequest {
+  originalPath: string;
+  fingerprint: string;
+  jobId?: string;
+  promptFile?: import("./prompt-files").PromptFileRef;
+  instructions?: string;
+}
 export interface TranscriptDiagram {
   id: string;
   pageId: string;
@@ -404,7 +414,7 @@ export interface Controller {
   diagramImageApiKey?: string;
   saveDiagramImageSettings?(settings: DiagramImageSettings): void;
   diagramEntries?(source: string): TranscriptDiagram[];
-  retryDiagram?(source: string, pageId: string, id: string): Promise<void>;
+  retryDiagram?(source: string, pageId: string, id: string, review?: DiagramReviewRequest): Promise<void>;
   selectDiagramVersion?(source: string, pageId: string, id: string, version: "original" | "generated"): Promise<void>;
   adjustDiagramCrop?(source: string, pageId: string, id: string, bounds: [number,number,number,number]): Promise<void>;
   requestRecognitionNow(target: { source?: string; ruleId?: string }): Promise<void>;

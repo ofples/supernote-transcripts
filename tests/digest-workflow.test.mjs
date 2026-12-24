@@ -331,3 +331,12 @@ test("an enabled schedule without a signature keeps its previous opt-in when res
   assert.equal((await f.engine().tick(settings({ schedule }))).scheduleDay, day);
   assert.equal(f.calls(), 1);
 });
+
+test("digest excerpts omit the managed header but retain source text and exact evidence",async()=>{
+  const f=fixture(),text="---\nnomad_transcripts: true\nsupernote_transcripts_version: 1\n---\n\n# Energy balance.pdf\n\n<!-- page:1 -->\nActual work";
+  f.ports.collect=async()=>({sources:[source("Journal/Energy.md",text)]});
+  const result=await f.engine().run(settings({mode:"excerpts",refresh:"none"}));
+  assert.match(result.generated,/Actual work/);
+  assert.doesNotMatch(result.generated,/nomad_transcripts|Energy balance.pdf/);
+  assert.equal(result.input.sources[0].text,text);
+});

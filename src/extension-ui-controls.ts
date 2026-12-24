@@ -46,7 +46,7 @@ export class ExtensionUiSession {
       return merged;
     }
     if(draft&&hasLocal(draft)){const merged=clone(item.inheritedConfiguration);if(draft.enabled!==undefined)merged.enabled=draft.enabled;if(draft.promptFile!==undefined)merged.promptFile=clone(draft.promptFile);merged.settings={...(merged.settings??{}),...(draft.settings??{})};return merged;}
-    return clone(item.configuration);
+    return clone(item.inheritedConfiguration);
   }
   private sourceInherited(item:ExtensionUiItem){return this.options.context.view==="source-settings"&&!this.sourceOverrides.has(item.id)&&!hasLocal(this.drafts.get(item.id));}
   private notify(item:ExtensionUiItem,configuration:ExtensionConfiguration|undefined){if(this.disposed)return;this.drafts.set(item.id,configuration);this.options.onChange?.(item.id,configuration);}
@@ -66,7 +66,7 @@ export class ExtensionUiSession {
       if(this.options.context.view==="source-settings"&&contribution){
         const inherited=this.sourceInherited(item);
         const row=make(card,"label",undefined,"st-extension-inherit st-check-row");const check=make(row,"input") as HTMLInputElement;check.type="checkbox";check.checked=inherited;
-        make(row,"span","Use default settings");check.addEventListener("change",()=>{if(check.checked){this.sourceOverrides.delete(item.id);this.notify(item,undefined);}else{this.sourceOverrides.add(item.id);this.notify(item,clone(this.config(item)??{}));}this.syncSourceControls(item,card);});
+        make(row,"span","Use default settings");check.addEventListener("change",()=>{if(check.checked){this.sourceOverrides.delete(item.id);this.notify(item,undefined);}else{this.sourceOverrides.add(item.id);this.notify(item,undefined);}this.syncSourceControls(item,card);});
       }
       if(contribution&&(contribution.enabledControl??item.kind!=="source")){
         const toggle=make(card,"label",undefined,"st-extension-enabled st-check-row"); const checkbox=make(toggle,"input") as HTMLInputElement;
@@ -130,10 +130,10 @@ export class ExtensionUiSession {
       control.disabled=inherited;
     }
     const enabled=card.querySelector(".st-extension-enabled input") as HTMLInputElement|null;if(enabled){enabled.checked=configuration?.enabled!==false;enabled.disabled=inherited;}
-    const prompt=card.querySelector("[data-extension-prompt]") as HTMLElement|null;if(prompt){const select=prompt.querySelector("select") as HTMLSelectElement|null;if(select)select.value=inherited?"":configuration?.promptFile?.path??"";(Array.from(prompt.querySelectorAll("input,select,button")) as Array<HTMLInputElement|HTMLSelectElement|HTMLButtonElement>).forEach(control=>control.disabled=inherited||!this.options.promptPort?.port);}
+    const prompt=card.querySelector("[data-extension-prompt]") as HTMLElement|null;if(prompt){const select=prompt.querySelector("select") as HTMLSelectElement|null;if(select)select.value=this.drafts.get(item.id)?.promptFile?.path??"";(Array.from(prompt.querySelectorAll("input,select,button")) as Array<HTMLInputElement|HTMLSelectElement|HTMLButtonElement>).forEach(control=>control.disabled=inherited||!this.options.promptPort?.port);}
   }
-  private updateEnabled(item:ExtensionUiItem,value:boolean){const next=clone(this.drafts.get(item.id)??item.localConfiguration??{});next.enabled=value;this.notify(item,next);}
-  private updateField(item:ExtensionUiItem,key:string,value:boolean|string|number){const next=clone(this.drafts.get(item.id)??item.localConfiguration??{});next.settings={...(next.settings??{}),[key]:value};this.notify(item,next);}
+  private updateEnabled(item:ExtensionUiItem,value:boolean){const next=clone(this.drafts.get(item.id)??{});next.enabled=value;this.notify(item,next);}
+  private updateField(item:ExtensionUiItem,key:string,value:boolean|string|number){const next=clone(this.drafts.get(item.id)??{});next.settings={...(next.settings??{}),[key]:value};this.notify(item,next);}
   private renderField(parent:HTMLElement,item:ExtensionUiItem,field:ExtensionSettingField){
     const value=this.config(item)?.settings?.[field.key];
     if(field.type==="boolean"){
@@ -161,7 +161,7 @@ export class ExtensionUiSession {
     if(!this.options.promptPort){const note=make(parent,"p",value?.path??"Use the inherited prompt", "st-caption");note.setAttribute("aria-label",prompt.label??"Prompt note");return;}
     const row=make(parent,"div",undefined,"st-run-options-prompt st-extension-prompt");
     row.dataset.extensionPrompt="true";
-    const picker=this.options.promptPort({container:row,scope:prompt.scope??"recognition",port:this.options.promptPort.port,value,emptyLabel:this.options.context.view==="source-settings"?"Use default prompt":"No default prompt",label:prompt.label??"Prompt note",onChange:ref=>{const next=clone(this.drafts.get(item.id)??item.localConfiguration??{});if(ref)next.promptFile=ref;else delete next.promptFile;this.notify(item,next);}});
+    const picker=this.options.promptPort({container:row,scope:prompt.scope??"recognition",port:this.options.promptPort.port,value,emptyLabel:this.options.context.view==="source-settings"?"Use default prompt":"No default prompt",label:prompt.label??"Prompt note",onChange:ref=>{const next=clone(this.drafts.get(item.id)??{});if(ref)next.promptFile=ref;else delete next.promptFile;this.notify(item,next);}});
     if(picker){const disabled=!this.options.promptPort.port||this.sourceInherited(item);(Array.from(row.querySelectorAll("input,select,button")) as Array<HTMLInputElement|HTMLSelectElement|HTMLButtonElement>).forEach(control=>control.disabled=disabled);}
   }
   collectChanges():ExtensionUiChange[]{const changes:ExtensionUiChange[]=[];for(const [id,value] of this.drafts){if(JSON.stringify(value)!==JSON.stringify(this.originals.get(id)))changes.push({id,configuration:value?clone(value):undefined,expected:this.originals.get(id)??null,registration:this.registrations.get(id)});}return changes;}

@@ -1,3 +1,4 @@
+import { isDataPath } from "./storage-paths";
 import type { App } from "obsidian";
 import { PromptFiles, type PromptFileEntry, type PromptFilesPort, type PromptFileRef, type PromptFileKind } from "./prompt-files";
 import type { ConfigV1 } from "./types";
@@ -9,7 +10,7 @@ export class VaultPromptLibrary implements PromptFilesPort {
   private moving = false;
   private migration?: Promise<void>;
   constructor(private app: App, private config: () => ConfigV1, defaultFolder: string,
-    private save: () => Promise<void>, private parseYaml: (value:string)=>unknown) {
+    private save: () => Promise<void>, private parseYaml: (value:string)=>unknown, private supportRoot=defaultFolder.split("/").slice(0,-1).join("/")) {
     this.folder = config().promptFolder ?? defaultFolder;
   }
   private async ensureFolder(folder: string) {
@@ -58,7 +59,7 @@ export class VaultPromptLibrary implements PromptFilesPort {
     await this.migrate();
     const backend=this.backend(),files=await backend.index();
     return {folder:this.folder,files,issues:[...backend.issues],
-      allFiles:(this.app.vault.getMarkdownFiles?.()??[]).map(file=>({path:file.path,name:file.basename})),
+      allFiles:(this.app.vault.getMarkdownFiles?.()??[]).filter(file=>file.path.startsWith(this.folder+"/")||!isDataPath(file.path,this.supportRoot)).map(file=>({path:file.path,name:file.basename})),
       defaults:{...this.config().promptFiles}};
   }
   async create(scope: PromptFileKind, name=`New ${scope} prompt`) {

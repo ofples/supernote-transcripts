@@ -30,6 +30,14 @@ export function validRecognitionRun(value) {
   if (!isRecord(value) || !isRecord(value.profile) ||
       (value.prompt !== undefined && !validPromptReference(value.prompt)) ||
       (value.promptFile !== undefined && (!validPromptFileSnapshot(value.promptFile)||value.profile.prompt!==value.promptFile.text))) return false;
+  if (value.pageProcessors !== undefined) {
+    if (!isRecord(value.pageProcessors) || Object.keys(value.pageProcessors).length > 64) return false;
+    for (const [id, choice] of Object.entries(value.pageProcessors)) {
+      if (!/^[a-z][a-z0-9-]{0,79}$/.test(id) || !isRecord(choice) ||
+          Object.keys(choice).length !== 2 || typeof choice.enabled !== "boolean" ||
+          !bounded(choice.version, 80) || !/^[a-zA-Z0-9][a-zA-Z0-9._+-]*$/.test(choice.version)) return false;
+    }
+  }
   const profile = value.profile;
   return bounded(profile.id, 200) && bounded(profile.name, 200) &&
     bounded(profile.model, 200) && bounded(profile.endpoint, 8000) &&

@@ -45,7 +45,9 @@ onunload() {
 }
 ```
 
-The examples below show the shapes and responsibilities; they are not bundled extensions. In particular, the math example demonstrates how an extension could request interpretation of a page. It does not mean math recognition is currently shipped.
+The opt-in [Math and equations processor](../src/builtins/equations.ts) uses only the public types. It builds independently and is registered alongside the other bundled features in [the catalog](../src/builtin-extensions.ts). The examples below use separate IDs.
+
+Page processors with a settings placement and an enable control automatically appear in **Transcribe → Run options**. A one-run On or Off choice records the processor ID and version with the queued job. The host resolves the source configuration and prompt and applies the one-run enable choice last. Missing or changed processor versions block processing. The override never writes to the source defaults. A source stores only changed fields. Use **Use default settings** to remove all its overrides.
 
 ## Device-local configuration
 
@@ -112,7 +114,7 @@ const mathPageProcessor: PageProcessorExtension = {
 };
 ```
 
-This is an example instruction set, not a claim that a math-specific processor or guaranteed math recognition quality is included with Transcripts. Do not place secrets or provider-specific API calls in `prepare` or `process`.
+This example is intentionally shorter than the bundled processor. Do not place secrets or provider-specific API calls in `prepare` or `process`.
 
 A drawing detector may declare `responseFeatures: ["diagram-regions"]`. The host then adds its existing region response protocol, validates the returned bounds and placement tokens, and saves original crops through the shared attachment lifecycle. The detector supplies its interpretation instructions; it does not write attachments or invent a competing provider response schema. Built-in Diagrams uses this same capability. A processor that replaces page images cannot be combined with region cropping in version 1, because later crop adjustment must use the original page geometry.
 

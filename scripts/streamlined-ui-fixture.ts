@@ -3,6 +3,7 @@ import { installUI } from "../src/ui";
 import { DEFAULT_COST_SETTINGS } from "../src/cost";
 import { ExtensionRegistry } from "../src/extensions";
 import { cleanupExtension } from "../src/builtins/cleanup";
+import { equationsExtension } from "../src/builtins/equations";
 import { diagramsExtension } from "../src/builtins/diagrams";
 import { summaryExtension } from "../src/builtins/summary";
 import { createExtensionUiHost } from "../src/extension-ui-host";
@@ -454,6 +455,7 @@ export default class StreamlinedUIFixture {
       const registry = new ExtensionRegistry();
       registry.register(cleanupExtension, true);
       registry.register(diagramsExtension, true);
+      registry.register(equationsExtension, true);
       registry.register(summaryExtension, true);
       const mathFeature: any = {
         id: "fixture-math", version: "1", name: "Math notation", kind: "source", output: "copy",
@@ -519,7 +521,16 @@ export default class StreamlinedUIFixture {
       async list(path: string) { return copy(mockFolders[path.replace(/^\//, "")] ?? { folders: [], files: [] }); },
       fs: { async readdir(path: string) { return mockEntries(path); }, async stat(path: string) { return { type: /\.(?:note|pdf|png|jpe?g|webp)$/i.test(path) ? "file" : "directory" }; } },
       getFullPath(path: string) { return `C:/UX Fixture/${path}`; },
-      getResourcePath(path: string) { return `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="480" height="320"><rect width="100%" height="100%" fill="#f6f1e8"/><path d="M30 270 L160 70 L300 240 L450 40" fill="none" stroke="#426c9a" stroke-width="8"/><text x="18" y="305" font-size="18">${path.split("/").at(-1)}</text></svg>`)}`; },
+      getResourcePath(path: string) {
+        const refined = path.endsWith("-generated.png");
+        const drawing = refined
+          ? `<g fill="#e4f1ee" stroke="#38786a" stroke-width="3"><rect x="134" y="32" width="212" height="72" rx="12"/><rect x="20" y="211" width="194" height="72" rx="12"/><rect x="266" y="211" width="194" height="72" rx="12"/></g>
+            <path d="M240 104V155H117V199m123-44H363V199m-258-12 12 13 12-13m222 0 12 13 12-13" stroke="#38786a" stroke-width="4" fill="none"/> `
+          : `<path d="M124 42Q233 31 352 30L344 101Q258 105 130 109L124 40 M23 218L206 204L215 276L27 287Z M272 206Q405 213 461 208L451 288L267 281Z M232 110Q198 164 107 196M113 179L105 197L128 198M244 109Q274 165 368 194M356 177L369 195L349 198" stroke="#385779" stroke-linecap="round" stroke-linejoin="round" stroke-width="4" fill="none"/>`;
+        const labels = [["Ideas",240,78],["Explore",117,257],["Build",363,257]].map(([label,x,y],i) =>
+          `<text x="${x}" y="${y}" transform="rotate(${refined ? 0 : [-4,-6,3][i]} ${x} ${y})">${label}</text>`).join("");
+        return `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="480" height="320"><rect width="100%" height="100%" fill="${refined ? "#fff" : "#f6f1e8"}"/>${drawing}<g font-family="${refined ? "Segoe UI" : "Comic Sans MS, cursive"}" text-anchor="middle" font-size="32" fill="${refined ? "#244f46" : "#385779"}">${labels}</g></svg>`)}`;
+      },
     };
     const workspaceEvents = new Map<string, (...args: any[]) => void>();
     const app: any = {

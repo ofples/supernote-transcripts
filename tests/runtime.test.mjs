@@ -4672,6 +4672,40 @@ async function generatedDiagramFixture({failImage=false,shared=false,imageLimit=
   return {f,get imageCalls(){return imageCalls;},get originalPublishedBeforeCall(){return originalPublishedBeforeCall;},get journalBeforeCall(){return journalBeforeCall;}};
 }
 
+test("diagram review uses one-off instructions, preserves original selection, and rejects stale requests",async()=>{
+  const run=await generatedDiagramFixture(),{f}=run;
+  const entry=f.plugin.diagramEntries(source)[0],path="_supernote/Prompts/Review.md";
+  f.files.set(path,promptNote(path,"diagram","Use a fine line.","diagram-review"));
+  f.plugin.config.diagrams.preferGenerated=true;
+  const review={originalPath:entry.originalPath,fingerprint:entry.fingerprint,jobId:entry.jobId,
+    promptFile:{path},instructions:"Keep all arrowheads."};
+  await f.plugin.retryDiagram(source,"native:1","d1",review);
+  const updated=f.plugin.diagramEntries(source)[0];
+  assert.equal(run.imageCalls,2);
+  assert.equal(updated.selected,"original");
+  assert.notEqual(updated.generatedPath,entry.generatedPath);
+  assert.ok(f.files.has(entry.generatedPath));
+  const prompt=f.plugin.store.diagramJobs[updated.jobId].prompt;
+  assert.equal(prompt.path,path);
+  assert.match(prompt.text,/Use a fine line\.[\s\S]*Keep all arrowheads\./);
+  assert.equal(f.plugin.config.promptFiles?.diagram,undefined);
+  await assert.rejects(f.plugin.retryDiagram(source,"native:1","d1",review),/diagram changed/);
+  assert.equal(run.imageCalls,2);
+});
+
+test("failure to replace a diagram keeps the previous version verifiable",async()=>{
+  const run=await generatedDiagramFixture(),{f}=run;
+  const entry=f.plugin.diagramEntries(source)[0];
+  globalThis.__response=async()=>{throw Error("Lost response");};
+  await f.plugin.retryDiagram(source,"native:1","d1",{...entry,instructions:"Use larger labels."});
+  const updated=f.plugin.diagramEntries(source)[0];
+  assert.ok(updated.issue);
+  assert.equal(updated.jobId,entry.jobId);
+  assert.equal(updated.generatedPath,entry.generatedPath);
+  await f.plugin.selectDiagramVersion(source,"native:1","d1","generated");
+  assert.equal(f.plugin.diagramEntries(source)[0].selected,"generated");
+});
+
 test("global and source Markdown recognition prompts resolve with source precedence and save provenance",async()=>{
   const f=fixture(1),globalPath="_supernote/Prompts/Global recognition.md",sourcePath="_supernote/Prompts/Source recognition.md";
   f.files.set(globalPath,promptNote(globalPath,"recognition","Global rule only.","global-recognition"));
@@ -5588,4 +5622,54 @@ test("integrated custom settings view is disposed when the runtime unloads",asyn
   assert.equal(disposed,0);f.plugin.onunload();
   assert.equal(viewContext.signal.aborted,true);assert.equal(disposed,1);cleanup();assert.equal(disposed,1);
   assert.throws(()=>f.plugin.extensionUi.snapshot({view:"settings"}),/closed/);
+});
+
+test("equations and diagrams use one recognition request, preserve source choices and reuse unchanged pages", async()=>{
+  const f=fixture(1,{richVault:true});await f.plugin.onload();
+  f.plugin.config.diagrams={mode:"extract"};f.plugin.cropDiagramImage=async()=>validDiagramCrop;
+  f.files.set("Prompts/Math.md","Keep vectors bold.");
+  await f.plugin.extensions.configure("equations",{enabled:true,settings:{alignSteps:false}});
+  await f.plugin.extensions.configure("equations",{promptFile:{path:"Prompts/Math.md"}},f.plugin.config.rules[0].source);
+  diagramResponse(f,{text:"Energy \\(E=mc^2\\) {{diagram:d1}}",items:[{id:"d1",bounds:[0.1,0.1,0.4,0.4]}]});
+  await f.plugin.update();
+  assert.equal(f.calls.length,1);
+  assert.match(JSON.stringify(f.calls[0]),/Keep vectors bold/);
+  assert.match(JSON.stringify(f.calls[0]),/Keep each displayed step separate/);
+  const state=f.plugin.store.notebooks[source];
+  assert.match(f.files.get(state.output),/\$E=mc\^2\$/);
+  assert.match(f.files.get(state.output),/\.png/);
+  await f.plugin.update();assert.equal(f.calls.length,1);
+  f.files.set("Prompts/Math.md","Preserve units exactly.");
+  await f.plugin.update();assert.equal(f.calls.length,1);assert.equal(state.profileOutdated,true);
+});
+
+test("one-run math choices affect recognition only for the selected run",async()=>{
+  for(const enabled of [true,false]){
+    const f=fixture(1);await f.plugin.onload();
+    await f.plugin.extensions.configure("equations",{enabled:!enabled});
+    await f.plugin.transcribeSelection({path:source,kind:"file"},{pageProcessors:{equations:{version:"1",enabled}}});
+    await f.plugin.manualStart;
+    assert.equal(f.calls.length,1);
+    assert.equal(JSON.stringify(f.calls[0]).includes("Obsidian MathJax"),enabled);
+    assert.equal(f.plugin.config.extensions.equations.enabled,!enabled);
+    await f.plugin.update();assert.equal(f.calls.length,1);
+  }
+});
+
+test("scheduled refresh awaits the selected transport once, stops on incomplete results and skips disabled sources",async()=>{
+  for(const transport of ["cloud","wifi"]){
+    const f=fixture(1);f.plugin.initializing=false;
+    const calls=[];
+    f.app.plugins={plugins:{"supernote-cloud-sync":{refreshForTranscripts:async mode=>{calls.push(mode);return {complete:false,warnings:["Missing notebook"]};}}}};
+    f.plugin.config.digestWorkflow={...f.plugin.digestWorkflowSettings,mode:"excerpts",refresh:transport,folder:"Digests",schedule:{enabled:true,hour:19,minute:0,weekdays:[0,1,2,3,4,5,6],missed:"run"}};
+    let clock=new Date(2026,11,1,18);
+    f.plugin.digestClock=()=>clock;
+    await f.plugin.checkDigestWorkflow();
+    clock=new Date(2026,11,1,19,1);await f.plugin.checkDigestWorkflow();await f.plugin.checkDigestWorkflow();
+    assert.deepEqual(calls,[transport]);assert.equal(f.calls.length,0);
+    assert.match(f.plugin.digestWorkflowStatus.runs[0].issues[0].message,/Missing notebook/);
+    f.plugin.config.rules[0].enabled=false;
+    const run=await f.plugin.generateDigest({mode:"excerpts",refresh:transport,folder:"Digests"});
+    assert.equal(run.stage,"failed");assert.deepEqual(calls,[transport]);
+  }
 });

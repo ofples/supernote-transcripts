@@ -1,7 +1,7 @@
 import { Plugin, Platform, requestUrl, Notice, parseYaml } from "obsidian";
 import { VaultPromptLibrary } from "./vault-prompt-library";
 import { ExtensionRegistry, checkedExtensionConfiguration, checkedExtensionConfigurations, checkedProcessorText, checkedProcessorImage, frozen } from "./extensions";
-import { createBuiltinInputs, diagramsExtension, cleanupExtension, summaryExtension } from "./builtin-extensions";
+import { createBuiltinExtensions } from "./builtin-extensions";
 import { cleanupCopyOptions, managedCleanupPages, managedCleanupPrompt } from "./builtins/cleanup";
 import { checkedDiagramImageSettings, DEFAULT_DIAGRAM_IMAGE_SETTINGS, DEFAULT_DIAGRAM_REFINEMENT_PROMPT, diagramEntries, diagramMode, diagramRecipePayload, hasDiagramIssue, rebaseDiagramLinks, replaceDiagram } from "./builtins/diagrams";
 import { guardedInput } from "./extension-input";
@@ -34,6 +34,7 @@ import type {
   PromptFileSnapshot,
   DiagramImageSettings,
   TranscriptDiagram,
+  DiagramReviewRequest,
   QueueTask,
   Controller,
   FolderRule,
@@ -208,7 +209,7 @@ export default class SupernoteTranscripts extends Plugin implements Controller {
   private pageExtensionOperations=new Set<AbortController>();
   private vaultPrompts?: VaultPromptLibrary;
   private cropDiagramImage = cropDiagram;
-  private readonly builtinInputs = createBuiltinInputs({
+  private readonly builtins = createBuiltinExtensions({
     androidFileSystem: () => (this.app.vault.adapter as any).fs,
     isActiveRun: () => this.progress.running,
     isDisposed: () => this.disposed,
@@ -839,8 +840,7 @@ export default class SupernoteTranscripts extends Plugin implements Controller {
     if(this.disposed||this.extensionAbort.signal.aborted)throw Error("The Transcripts extension host has closed.");
     if(this.registry)return this.registry;
     const host=this.registry=new ExtensionRegistry();
-    for (const definition of this.builtinInputs.definitions) host.register(definition, true);
-    host.register(diagramsExtension,true);host.register(cleanupExtension,true);host.register(summaryExtension,true);
+    for (const definition of this.builtins.definitions) host.register(definition, true);
     return host;
   }
   get extensions():TranscriptsExtensionsV1 {
@@ -920,9 +920,17 @@ export default class SupernoteTranscripts extends Plugin implements Controller {
   private hasConfiguredSource(path:string,rules:FolderRule[]=this.config.rules){
     return hasConfiguredScope(path,rules,candidate=>!!this.sourceFormat(candidate));
   }
-  private async pageProcessors(source:string){
+  private async pageProcessors(source:string, choices?: TranscriptionOptions["pageProcessors"]){
     const rule=this.workRule(source),enabled=diagramMode(this.config.diagrams,rule?.diagrams)!=="off";
-    return this.extensionHost.pages(this.config.extensions??{}, {...rule?.extensions,diagrams:{enabled}},async ref=>(await this.promptFiles.resolve(ref)).text);
+    const local: NonNullable<FolderRule["extensions"]> = {...rule?.extensions,diagrams:{enabled}};
+    for(const [id, choice] of Object.entries(choices??{})){
+      const processor=this.extensionHost.definition(id);
+      const settings=processor.ui?.settings;
+      if(processor.kind!=="page"||processor.version!==choice.version||!settings?.placements.includes("settings")||settings.enabledControl===false)
+        throw Error("A selected page processor changed. Review the run options before retrying.");
+      local[id]={...local[id],enabled:choice.enabled};
+    }
+    return this.extensionHost.pages(this.config.extensions??{}, local,async ref=>(await this.promptFiles.resolve(ref)).text);
   }
   private async effectivePageRecipe(source:string,base:string,processors?:ResolvedProcessor<PageProcessorExtension>[],outputHint?:string){
     processors??=await this.pageProcessors(source);
@@ -1184,7 +1192,7 @@ export default class SupernoteTranscripts extends Plugin implements Controller {
     this.disposed = true;
     this.extensionAbort.abort();
     this.registry?.dispose();
-    this.builtinInputs.dispose();
+    this.builtins.dispose();
     this.previewImages.clear();
     this.stop = true;
     void this.closeReusableNotebooks();
@@ -1273,14 +1281,19 @@ export default class SupernoteTranscripts extends Plugin implements Controller {
   diagramEntries(source:string):TranscriptDiagram[]{
     return diagramEntries(this.store.notebooks[source]);
   }
-  private async generateDiagram(source:string,record:TranscriptDiagram,explicitRetry=false,preferGenerated=false,ownsClaim?:()=>Promise<boolean>){
+  private async generateDiagram(source:string,record:TranscriptDiagram,explicitRetry=false,preferGenerated=false,ownsClaim?:()=>Promise<boolean>,review?:DiagramReviewRequest){
     if(!explicitRetry&&(record.generatedPath||record.issue&&!record.generationPending))return record;
     try{
       const previous=record.jobId?this.store.diagramJobs?.[record.jobId]:undefined;
       const builtin=DEFAULT_DIAGRAM_REFINEMENT_PROMPT;
       const retained=previous&&!(explicitRetry&&previous.status==="complete")?previous:undefined;
-      const snapshot=retained?.prompt??await this.resolveFilePrompt("diagram",source)??{
+      let snapshot=retained?.prompt??await this.resolveFilePrompt("diagram",source,review?.promptFile)??{
         path:`${this.paths.prompts}/Built-in diagram refinement.md`,text:builtin,hash:await hash(builtin)};
+      const instructions=review?.instructions?.trim();
+      if(!retained && instructions){
+        const text=`${snapshot.text}\n\nFor this diagram only:\n${instructions}`;
+        snapshot={...snapshot,text,hash:await hash(text)};
+      }
       await this.rememberPromptSnapshot(snapshot);
       // A resumed job keeps its original provider and model as well as prompt.
       const settings=checkedDiagramImageSettings({...this.diagramImageSettings,...(retained?{model:retained.model,
@@ -1344,10 +1357,18 @@ export default class SupernoteTranscripts extends Plugin implements Controller {
       }
     });
   }
-  async retryDiagram(source:string,pageId:string,id:string){
+  async retryDiagram(source:string,pageId:string,id:string,review?:DiagramReviewRequest){
     if(!this.aiEnabled)throw Error("Enable AI recognition before refining a diagram.");
-    return this.diagramAction(source,pageId,id,(record,ownsClaim)=>this.generateDiagram(source,record,true,
-      (this.workRule(source)?.diagrams?.preferGenerated??this.config.diagrams?.preferGenerated)===true,ownsClaim));
+    return this.diagramAction(source,pageId,id,async(record,ownsClaim)=>{
+      if(review&&(review.originalPath!==record.originalPath||review.fingerprint!==record.fingerprint||
+          review.jobId!==record.jobId||record.selected!=="original"))
+        throw Error("This diagram changed. Review the current original before generating a new version.");
+      const updated=await this.generateDiagram(source,record,true,!review&&
+        (this.workRule(source)?.diagrams?.preferGenerated??this.config.diagrams?.preferGenerated)===true,ownsClaim,review);
+      // Never schedule a manual, one-off request for background dispatch.
+      if(review&&updated.generationPending)throw Error(updated.issue??"Image generation unavailable.");
+      return updated;
+    });
   }
   async selectDiagramVersion(source:string,pageId:string,id:string,version:"original"|"generated"){
     return this.diagramAction(source,pageId,id,async record=>{
@@ -1526,12 +1547,15 @@ export default class SupernoteTranscripts extends Plugin implements Controller {
   private async refreshForDigest({settings}:DigestWorkflowScope){
     this.beginDigestWork();
     const warnings:string[]=[];
+    const selectedRules=()=>new Set(this.config.rules.filter(rule=>rule.enabled&&(!settings.ruleIds.length||settings.ruleIds.includes(rule.id))).map(rule=>rule.id));
+    if(settings.refresh!=="none"&&!selectedRules().size)throw Error("Select at least one enabled digest source.");
     if(settings.refresh==="cloud"||settings.refresh==="wifi")warnings.push(...await refreshDigestSources(settings.refresh,this.digestBridge));
     if(this.stop||this.disposed||!this.active)throw Error("Digest workflow paused after source refresh. No transcription was started.");
     if(settings.refresh!=="none"){
+      const rules=selectedRules();
+      if(!rules.size)throw Error("Select at least one enabled digest source.");
       this.workflowRefreshing=true;
-      this.digestUpdatingRules=new Set(this.config.rules.filter(rule=>rule.enabled&&(!settings.ruleIds.length||settings.ruleIds.includes(rule.id))).map(rule=>rule.id));
-      if(!this.digestUpdatingRules.size)throw Error("Select at least one enabled digest source.");
+      this.digestUpdatingRules=rules;
       try{await this.startUpdate(this.workflowAutomatic,false,true);}
       finally{this.workflowRefreshing=false;this.digestUpdatingRules=undefined;}
     }
@@ -3327,7 +3351,7 @@ export default class SupernoteTranscripts extends Plugin implements Controller {
       const resolved = await this.profile(entry.profileId,entry.run);
       const diagramSettings={preferGenerated:false,...this.config.diagrams,...rule.diagrams,
         mode:diagramMode(this.config.diagrams,rule.diagrams)};
-      const processors=await this.pageProcessors(entry.path),pageExtensions=processors.filter(p=>p.definition.id!=="diagrams");
+      const processors=await this.pageProcessors(entry.path,entry.run?.pageProcessors),pageExtensions=processors.filter(p=>p.definition.id!=="diagrams");
       const extensionSignature=JSON.stringify([this.config.extensions,rule.extensions]);
       const assertExtensions=()=>{
         if(!pageExtensions.length)return;

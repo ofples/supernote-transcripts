@@ -1,5 +1,7 @@
 # Digest source refresh
 
+The companion implementation is in Cloud Sync commit `252c163` on `codex/transcripts-refresh`, based on `1.0.5-wifi.11`. Check for the live method because the local build retains the base version number. It checks selected Mirror folders, uses the saved Wi-Fi address for notebooks, and stops on incomplete inventories or conflicts. The older patch below is historical and should not be applied over that implementation.
+
 The Digests workflow can refresh configured notebook mirrors before updating
 transcripts. This requires a narrow companion API on Supernote Cloud Sync:
 

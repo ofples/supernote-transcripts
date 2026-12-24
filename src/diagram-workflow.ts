@@ -143,10 +143,17 @@ export function createDiagramWorkflow(host: DiagramWorkflowHost) {
     pathParts[pathParts.length - 1] = `diagram-${(await digest(`${record.pageId}\n${record.fingerprint}\n${record.id}\n${await digest(bytes)}`)).slice(0, 24)}.png`;
     const path = pathParts.join("/");
     await writeCollisionSafe(path, bytes, mime);
-    return { ...record, bounds: [...input.bounds], originalPath: path, originalHash: await digest(bytes), generatedPath: undefined, selected: "original", jobId: undefined, issue: undefined };
+    return { ...record, bounds: [...input.bounds], originalPath: path, originalHash: await digest(bytes), generatedPath: undefined, selected: "original", jobId: undefined, issue: undefined, generationPending: undefined };
   }
 
   async function generate(record: TranscriptDiagram, options: DiagramGenerateOptions): Promise<TranscriptDiagram> {
+    const candidate = await generateCandidate(record, options);
+    // A failed replacement must not orphan the previous attachment's verification record.
+    if (candidate.issue && record.generatedPath) return { ...record, issue: candidate.issue };
+    return candidate;
+  }
+
+  async function generateCandidate(record: TranscriptDiagram, options: DiagramGenerateOptions): Promise<TranscriptDiagram> {
     const { promptSnapshot: prompt, settings } = options;
     const base = { ...record, selected: "original" as const, generationPending:undefined };
     if (!validTranscriptDiagram(record)) return { ...base, issue: "The diagram record is invalid or no longer matches its page." };

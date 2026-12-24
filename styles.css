@@ -4330,10 +4330,24 @@
 .st-fullscreen-modal .st-diagram-evidence-previews { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr)); gap: 12px; }
 .st-fullscreen-modal .st-diagram-evidence-version { min-width: 0; margin: 0; padding: 10px; border: 1px solid var(--background-modifier-border); border-radius: 10px; }
 .st-fullscreen-modal .st-diagram-evidence-version.is-selected { border-color: var(--interactive-accent); }
-.st-fullscreen-modal .st-diagram-evidence-version img { display: block; width: 100%; max-height: 300px; object-fit: contain; background: var(--background-secondary); }
+.st-fullscreen-modal .st-diagram-evidence-version img:not([hidden]) { display: block; width: 100%; height: clamp(140px, 24vh, 260px); object-fit: contain; background: var(--background-secondary); }
 .st-fullscreen-modal .st-diagram-evidence-version figcaption { margin: 8px 0; color: var(--text-muted); font-size: 12px; }
 .st-fullscreen-modal .st-diagram-evidence-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
 .st-fullscreen-modal .st-diagram-evidence-issue { color: var(--text-error); }
+.modal.st-diagram-refine-modal { width: min(480px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); padding: 0; }
+.st-diagram-refine-modal .modal-content { display: flex; flex-direction: column; max-height: calc(100dvh - 26px); overflow: hidden; padding: 0; color: var(--text-normal); font-size: var(--font-ui-small); }
+.st-diagram-refine-modal .st-diagram-refine-body { display: flex; flex-direction: column; gap: 12px; min-height: 0; overflow-y: auto; padding: 22px; }
+.st-diagram-refine-modal .st-diagram-refine-body > * { flex: none; margin: 0; min-width: 0; }
+.st-diagram-refine-modal h2 { padding-right: 28px; font-size: 1.2em; }
+.st-diagram-refine-modal .st-caption { color: var(--text-muted); line-height: 1.45; }
+.st-diagram-refine-modal .st-prompt-file-field, .st-diagram-refine-modal .st-prompt-file-picker { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
+.st-diagram-refine-modal .st-prompt-file-controls { display: flex; flex-wrap: wrap; gap: 6px; }
+.st-diagram-refine-modal .st-prompt-file-controls select { flex: 1 1 200px; min-width: 0; }
+.st-diagram-refine-modal textarea, .st-diagram-refine-modal input, .st-diagram-refine-modal select { min-width: 0; width: 100%; padding: 8px; color: var(--text-normal); border-radius: 6px; background-color: var(--background-modifier-form-field); border: 1px solid var(--background-modifier-border); }
+.st-diagram-refine-modal textarea { resize: vertical; min-height: 76px; }
+.st-diagram-refine-modal button { width: auto; white-space: nowrap; padding: 6px 12px; border-radius: 6px; color: var(--text-normal); background: var(--background-secondary); border: 1px solid var(--background-modifier-border); }
+.st-diagram-refine-modal button.mod-cta { color: var(--text-on-accent); background: var(--interactive-accent); border-color: transparent; }
+.st-diagram-refine-modal .st-diagram-refine-footer { display: flex; flex: none; justify-content: flex-end; gap: 8px; padding: 12px 22px; border-top: 1px solid var(--background-modifier-border); background: var(--background-primary); }
 .modal.st-diagram-crop-modal { width: min(42rem, calc(100vw - 32px)); max-height: calc(100dvh - 32px); }
 .st-diagram-crop-modal { font-family: var(--st-config-font, var(--font-interface, system-ui, sans-serif)); font-size: 14px; }
 .st-diagram-crop-modal .modal-content { display: flex; flex-direction: column; gap: 4px; min-width: 0; max-height: calc(100dvh - 64px); padding: 12px; overflow: auto; }
@@ -4523,7 +4537,7 @@
   min-height: var(--st-control-height, 36px);
   margin: 0;
 }
-.st-fullscreen-modal .st-digest-timing { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 12px; }
+.st-fullscreen-modal .st-digest-timing { display: grid; grid-template-columns: repeat(2, minmax(0, 6rem)); gap: 0 12px; }
 .st-fullscreen-modal .st-form-layout .st-digest-timing .st-digest-field > input[type="number"] {
   width: 6rem;
   max-width: 6rem;
@@ -4580,3 +4594,16 @@
     justify-content: flex-start;
   }
 }
+
+/* Expanded run controls use the same left edge as the source list. */
+.st-fullscreen-modal.st-workflow-screen .st-browser-tools:has(.st-run-options[open]) {
+  display:grid;
+  grid-template-columns:auto minmax(0,1fr);
+}
+.st-fullscreen-modal.st-workflow-screen .st-browser-tools:has(.st-run-options[open]) .st-browser-options { display:contents; }
+.st-fullscreen-modal.st-workflow-screen .st-browser-tools .st-run-options[open] { grid-column:1/-1; grid-row:3; width:100%; }
+.st-fullscreen-modal.st-workflow-screen .st-browser-tools:has(.st-run-options[open]) .st-browser-path-tools:not([open]) { grid-column:2; grid-row:1; justify-self:end; }
+.st-fullscreen-modal.st-workflow-screen .st-browser-tools:has(.st-run-options[open]) .st-browser-path-tools[open] { grid-column:1/-1; grid-row:2; }
+.st-fullscreen-modal.st-workflow-screen .st-browser-tools:has(.st-run-options[open]) .st-browser-parent { grid-column:1; grid-row:1; }
+.st-fullscreen-modal .st-digest-schedule-card .st-digest-schedule-editor { padding:0; margin:0; }
+.st-fullscreen-modal .st-extension-settings:has(> .st-extension-enabled input:not(:checked)) > :is(.st-extension-field,.st-extension-prompt,.st-extension-advanced) { display:none; }

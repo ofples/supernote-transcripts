@@ -192,6 +192,7 @@ export async function listTranscriptionSelection(selection, options, ports) {
  * }} ports
  */
 export async function submitTranscriptionSelection(selection, options, ports) {
+  const pageProcessors = options.pageProcessors && JSON.parse(JSON.stringify(options.pageProcessors));
   const entries = await listTranscriptionSelection(selection, options, ports);
   const config = ports.config();
   const prompt = resolvePromptVersion(config.promptLibrary ?? [], options.prompt, "recognition");
@@ -205,11 +206,11 @@ export async function submitTranscriptionSelection(selection, options, ports) {
     else {
       if(options.promptFile && !ports.resolvePromptFile) throw Error("File prompts are unavailable in this host.");
       const promptFile = options.promptFile || !prompt ? await ports.resolvePromptFile?.(entry.path,options.promptFile) : undefined;
-      if(options.profileId === undefined && !prompt && !promptFile) continue;
+      if(options.profileId === undefined && !prompt && !promptFile && !pageProcessors) continue;
       const profile = snapshotRecognitionProfile(config.profiles, options.profileId ?? entry.profileId);
       if (promptFile) profile.prompt = promptFile.text;
       else if (prompt) profile.prompt = prompt.text;
-      const run = { profile, ...(prompt ? { prompt: { id: prompt.id, revision: prompt.revision } } : {}), ...(promptFile?{promptFile}:{}) };
+      const run = { profile, ...(pageProcessors ? {pageProcessors} : {}), ...(prompt ? { prompt: { id: prompt.id, revision: prompt.revision } } : {}), ...(promptFile?{promptFile}:{}) };
       if (!validRecognitionRun(run))
         throw Error("The selected run profile cannot be saved safely. Review its model, endpoint, instructions and references.");
       entry.run = run;

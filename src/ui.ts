@@ -670,7 +670,8 @@ class MirrorsModal extends Modal {
   openActivityIssue(source: string, ruleId?: string, pageId?: string, nextAction?: string) {
     const openDiagrams = () => {
       const section = this.body.querySelector<HTMLElement>(".st-diagram-evidence");
-      section?.scrollIntoView({ block: "start", behavior: "smooth" });
+      if (section) section.scrollIntoView({ block: "start", behavior: "smooth" });
+      else new Notice("No diagrams to review. Enable diagram extraction and re-recognize the relevant pages.");
     };
     const isDiagramIssue = nextAction === "Open diagrams to review or retry";
     const state = this.displayStore.notebooks[source];
@@ -1336,7 +1337,7 @@ class MirrorsModal extends Modal {
     ];
     this.digestSelect(parent, "Recognition profile", settings.profileId ?? "", profileOptions, (profileId) => update({ profileId: profileId || undefined }));
     this.renderDigestPromptField(parent, settings.promptFile, (promptFile) => update({ promptFile }), returnScreen);
-    this.renderDigestRefreshField(parent, settings.refresh, (refresh) => update({ refresh }), "Before collecting notes");
+
     const folder = this.digestField(parent, "Digest folder", settings.folder, "text", (folder) => update({ folder }), "Choose an existing folder or enter a folder path inside this vault.", "st-digest-folder-field");
     folder.field.classList.add("st-setting-row-wide");
     const folderControls = el(folder.field, "div", undefined, "st-digest-folder-controls st-output-folder-controls");
@@ -1361,14 +1362,14 @@ class MirrorsModal extends Modal {
     const enabledLabel = el(enabled, "label", "Run digests on a schedule", "st-digest-check-label");
     enabledLabel.htmlFor = enabledInput.id;
     enabledInput.addEventListener("change", () => updateSchedule({ enabled: enabledInput.checked }));
-    el(section, "p", "Refresh notes → Update transcripts → Generate digest", "st-caption st-digest-schedule-sequence");
+    el(section, "p", "Local time · Obsidian must be running.", "st-caption st-digest-schedule-sequence");
     const timing = el(section, "div", undefined, "st-digest-timing");
     const hour = this.digestField(timing, "Hour", String(settings.schedule.hour), "number", () => {});
     hour.input.min = "0"; hour.input.max = "23"; hour.input.step = "1"; hour.input.inputMode = "numeric";
     const hourError = el(hour.field, "p", "Enter a whole number from 0 to 23.", "st-error st-digest-time-error");
     hourError.hidden = true;
     hourError.id = `${hour.input.id}-error`;
-    const minute = this.digestField(timing, "Minute", String(settings.schedule.minute), "number", () => {});
+    const minute = this.digestField(timing, "Minute", String(settings.schedule.minute).padStart(2,"0"), "number", () => {});
     minute.input.min = "0"; minute.input.max = "59"; minute.input.step = "1"; minute.input.inputMode = "numeric";
     const minuteError = el(minute.field, "p", "Enter a whole number from 0 to 59.", "st-error st-digest-time-error");
     minuteError.hidden = true;
@@ -1468,12 +1469,19 @@ class MirrorsModal extends Modal {
       }
     }
   }
+  private digestReadiness(){
+    if(!this.digestSelectionIds.length)return "Select at least one source.";
+    if(this.digestWorkflowDraft?.mode==="ai"&&!aiOn(this.c))return "Choose Links and excerpts or enable AI in Automation.";
+    return "Ready to generate.";
+  }
   private refreshDigestsLive() {
+    const generate=this.footer.querySelector<HTMLButtonElement>(".st-digest-generate");
+    if(generate)generate.disabled=this.digestManualBusy||!!this.c.digestWorkflowStatus?.running||!this.c.generateDigest||!this.digestSelectionIds.length||(this.digestWorkflowDraft?.mode==="ai"&&!aiOn(this.c));
     const status = this.c.digestWorkflowStatus;
     if (this.digestLive) {
       const message = status?.running
         ? `Digest ${status.stage}…`
-        : status?.issue ?? (this.digestManualBusy ? "Preparing digest…" : "Ready to generate.");
+        : status?.issue ?? (this.digestManualBusy ? "Preparing digest…" : this.digestReadiness());
       setText(this.digestLive, message);
       this.digestLive.classList.toggle("st-error", !!status?.issue);
       this.digestLive.setAttribute("role", status?.issue ? "alert" : "status");
@@ -1510,7 +1518,10 @@ class MirrorsModal extends Modal {
       checkbox.type = "checkbox";
       checkbox.checked = selected.has(rule.id);
       checkbox.value = rule.id;
-      el(label, "span", rule.source || rule.id);
+      const name=base(rule.source)||rule.id;
+      const ambiguous=allRules.some(other=>other.id!==rule.id&&base(other.source)===name);
+      el(label,"span",ambiguous?rule.source:name);
+      label.title=rule.source;
       checkbox.addEventListener("change", () => {
         const next = new Set(this.digestSelectionIds);
         if (checkbox.checked) next.add(rule.id); else next.delete(rule.id);
@@ -1522,13 +1533,13 @@ class MirrorsModal extends Modal {
         this.render();
       });
     }
-    this.renderDigestConfiguration(intro, settings, (next) => { this.digestWorkflowDraft = next; }, "digests");
+    this.renderDigestConfiguration(intro, settings, (next) => { this.digestWorkflowDraft = next; this.refreshDigestsLive(); }, "digests");
     const schedule = el(root, "section", undefined, "st-configuration-card st-digest-schedule-card");
     this.renderDigestScheduleEditor(schedule, settings, (next) => { this.digestWorkflowDraft = next; });
     const nextRun = this.c.digestWorkflowStatus?.nextRun;
     if (nextRun) el(schedule, "p", `Next scheduled digest: ${new Date(nextRun).toLocaleString()}`, "st-caption st-digest-next-run");
     const status = this.c.digestWorkflowStatus;
-    const digestLive = el(root, "p", status?.running ? `Digest ${status.stage}…` : status?.issue ?? "Ready to generate.", status?.issue ? "st-error st-digest-live" : "st-caption st-digest-live");
+    const digestLive = el(root, "p", status?.running ? `Digest ${status.stage}…` : status?.issue ?? this.digestReadiness(), status?.issue ? "st-error st-digest-live" : "st-caption st-digest-live");
     this.digestLive = digestLive;
     digestLive.setAttribute("role", status?.issue ? "alert" : "status");
     digestLive.setAttribute("aria-live", "polite");
@@ -1541,7 +1552,7 @@ class MirrorsModal extends Modal {
     const save = btn(actions, this.digestSettingsBusy ? "Saving…" : "Save digest settings", () => void this.saveDigestWorkflowSettings(), "st-button st-text-button");
     save.disabled = this.digestSettingsBusy || !this.c.saveDigestWorkflowSettings || !this.digestSelectionIds.length;
     const generate = btn(actions, this.digestManualBusy ? "Generating…" : "Generate now", () => void this.generateDigestNow(), "st-button st-primary st-digest-generate");
-    generate.disabled = this.digestManualBusy || !this.c.generateDigest || !this.digestSelectionIds.length || settings.mode === "ai" && !aiOn(this.c);
+    generate.disabled = this.digestManualBusy || !!status?.running || !this.c.generateDigest || !this.digestSelectionIds.length || settings.mode === "ai" && !aiOn(this.c);
   }
   private async saveDigestWorkflowSettings() {
     const settings = this.digestWorkflowDraft;
@@ -3976,7 +3987,10 @@ class MirrorsModal extends Modal {
       const glyph = el(breadcrumbs, "span", undefined, "st-source-icon");
       glyph.setAttribute("aria-hidden", "true");
       setIcon(glyph, "folder");
-      const crumbs = browserBreadcrumbs(this.browserPath);
+      const fullPath = browserBreadcrumbs(this.browserPath);
+      const vault = (this.app?.vault?.adapter as {getBasePath?:()=>string}|undefined)?.getBasePath?.();
+      const rootIndex = vault ? fullPath.findIndex(crumb=>crumb.path===normalizeBrowserPath(vault)) : -1;
+      const crumbs = rootIndex>0 ? fullPath.slice(rootIndex) : fullPath;
       for (const [index, crumb] of crumbs.entries()) {
         if (index) el(breadcrumbs, "span", "›", "st-browser-separator");
         if (index === crumbs.length - 1) {
@@ -4056,6 +4070,7 @@ class MirrorsModal extends Modal {
         container: options,
         selection,
         draft: this.transcriptionOptionsDraft,
+        processors: this.c.extensionUi?.snapshot({view:"settings"}).filter(item=>item.kind==="page"&&item.settings&&item.settings.enabledControl!==false),
         profiles: this.c.config.profiles,
         promptFiles: this.c.promptFiles,
         allowOutputOverride: !this.selectionHasBoundOutput(selection),
@@ -6132,13 +6147,14 @@ class MirrorsModal extends Modal {
     const entries = controller.diagramEntries(source);
     const state = this.displayStore.notebooks[source];
     const pageIssues = state?.desired.flatMap((page) => {
+      if (state.pages[page.id]?.fingerprint !== page.fingerprint) return [];
       const recognition = state.pages[page.id]?.recognition;
       return recognition?.diagramIssue ? [{ number: page.number, issue: recognition.diagramIssue }] : [];
     }) ?? [];
     if (!entries.length && !pageIssues.length) return;
     const section = el(this.body, "section", undefined, "st-diagram-evidence st-configuration-card");
     el(section, "h2", "Diagram evidence", "st-section-heading");
-    el(section, "p", "Review the source diagram evidence captured with each page. Adjust its crop or choose the generated version when available. Diagram handling applies to new and re-recognized pages; enabling it does not re-run cached recognition. Use Re-recognize for older pages.", "st-caption");
+    el(section, "p", "Compare each version with the original before using it in your transcript.", "st-caption");
     for (const issue of pageIssues) {
       const alert = el(section, "p", `Page ${issue.number}: ${issue.issue}`, "st-caption st-diagram-evidence-issue");
       alert.setAttribute("role", "status");
@@ -6146,36 +6162,82 @@ class MirrorsModal extends Modal {
     for (const entry of entries) {
       const page = state?.desired.find((candidate) => candidate.id === entry.pageId);
       const card = el(section, "article", undefined, "st-diagram-evidence-card");
-      el(card, "h3", page ? `Page ${page.number}` : "Diagram", "st-diagram-evidence-title");
+      const title = page ? `Page ${page.number}` : "Diagram";
+      el(card, "h3", title, "st-diagram-evidence-title");
       const preview = el(card, "div", undefined, "st-diagram-evidence-previews");
-      const original = el(preview, "figure", undefined, "st-diagram-evidence-version");
-      const originalImage = el(original, "img") as HTMLImageElement;
-      originalImage.src = this.app.vault.adapter.getResourcePath(entry.originalPath);
-      originalImage.alt = `Original diagram evidence${page ? ` from page ${page.number}` : ""}`;
-      el(original, "figcaption", "Original source evidence");
-      btn(original, "Open original", () => safe(this.c.openOutput(entry.originalPath)), "st-button st-text-button");
-      if (entry.generatedPath) {
-        const generated = el(preview, "figure", undefined, `st-diagram-evidence-version${entry.selected === "generated" ? " is-selected" : ""}`);
-        const image = el(generated, "img") as HTMLImageElement;
-        image.src = this.app.vault.adapter.getResourcePath(entry.generatedPath);
-        image.alt = `Generated diagram${page ? ` for page ${page.number}` : ""}`;
-        el(generated, "figcaption", entry.selected === "generated" ? "Generated · selected" : "Generated");
-        btn(generated, "Use generated", () => {
-          if (entry.selected !== "generated" && controller.selectDiagramVersion) safe(controller.selectDiagramVersion(source, entry.pageId, entry.id, "generated"));
-        }, "st-button st-text-button");
-      }
-      if (entry.selected === "generated") {
-        const sourceChoice = btn(card, "Use original", () => { if (controller.selectDiagramVersion) safe(controller.selectDiagramVersion(source, entry.pageId, entry.id, "original")); }, "st-button st-text-button");
-        sourceChoice.setAttribute("aria-label", `Use original diagram for ${page ? `page ${page.number}` : "this diagram"}`);
+      const refresh = () => {
+        if (this.screen !== "detail" || this.selectedSource !== source || !this.body.isConnected) return;
+        this.render();
+        const target = Array.from(this.body.querySelectorAll<HTMLElement>(".st-diagram-evidence-card"))
+          .find(node => node.dataset.diagram === card.dataset.diagram);
+        target?.scrollIntoView({block:"nearest"});
+      };
+      card.dataset.diagram = JSON.stringify([entry.pageId, entry.id]);
+      for (const version of ["original","generated"] as const) {
+        const path = version === "original" ? entry.originalPath : entry.generatedPath;
+        if (!path) continue;
+        const selected = entry.selected === version;
+        const label = version === "original" ? "Original" : "AI refinement";
+        const figure = el(preview, "figure", undefined, `st-diagram-evidence-version${selected ? " is-selected" : ""}`);
+        const image = el(figure, "img") as HTMLImageElement;
+        image.alt = `${label} diagram · ${title}`;
+        image.loading = "lazy";
+        image.addEventListener("error", () => {
+          image.hidden = true;
+          el(figure,"p","Preview unavailable. Check that the attachment has synced.","st-caption");
+        }, {once:true});
+        image.src = this.app.vault.adapter.getResourcePath(path);
+        el(figure, "figcaption", selected ? label + " · In transcript" : label);
+        const controls = el(figure,"div",undefined,"st-diagram-evidence-actions");
+        btn(controls, "Open " + version, () => safe(controller.openOutput(path)));
+        if (!selected && controller.selectDiagramVersion) {
+          const choose = btn(controls, "Use " + version, () => {
+            choose.disabled = true;
+            void safe(controller.selectDiagramVersion!(source,entry.pageId,entry.id,version).then(refresh))
+              .finally(() => { choose.disabled = false; });
+          });
+        }
       }
       const actions = el(card, "div", undefined, "st-diagram-evidence-actions");
-      if (page) btn(actions, "Adjust crop", () => { void this.openDiagramCrop(source, entry.pageId, entry.id, page.number, entry.bounds); }, "st-button st-text-button");
-      if (controller.retryDiagram && (!entry.generatedPath || entry.issue)) {
-        btn(actions, entry.issue ? "Retry generation" : "Generate diagram", () => safe(controller.retryDiagram!(source, entry.pageId, entry.id)), "st-button st-text-button");
+      if (page && controller.adjustDiagramCrop)
+        btn(actions, "Adjust crop", () => { void this.openDiagramCrop(source, entry.pageId, entry.id, page.number, entry.bounds); });
+      if (controller.retryDiagram && entry.selected === "original") {
+        btn(actions, entry.issue ? "Retry generation" : "Refine with AI", () => {
+          const modal = new Modal(this.app);
+          modal.modalEl.addClass("st-diagram-refine-modal");
+          const body = el(modal.contentEl,"div",undefined,"st-diagram-refine-body");
+          const heading = el(body,"h2",`Refine diagram · ${title}`);
+          heading.id = "diagram-review-" + crypto.randomUUID();
+          modal.modalEl.setAttribute("aria-labelledby",heading.id);
+          el(body,"p",`Sends this crop to ${controller.diagramImageSettings?.model || "the configured image model"}. Charges may apply. The original stays in the transcript until you choose the result.`,"st-caption");
+          const review: import("./types").DiagramReviewRequest = {
+            originalPath:entry.originalPath,fingerprint:entry.fingerprint,jobId:entry.jobId,
+          };
+          if (entry.issue && entry.jobId && !entry.generatedPath && !entry.generationPending) {
+            el(body,"p","Retry uses the saved request when available. If the previous response was lost, you may be billed twice.","st-caption");
+          } else {
+            renderPromptFileSelect({container:body,scope:"diagram",port:controller.promptFiles,
+              label:"Prompt for this diagram",emptyLabel:"Use configured prompt",onChange:value=>{review.promptFile=value;}});
+            const label = el(body,"label","Additional instructions (optional)") as HTMLLabelElement;
+            const input = el(body,"textarea") as HTMLTextAreaElement;
+            label.htmlFor = input.id = heading.id + "-instructions";
+            input.placeholder = "For example, keep all arrows and use larger labels.";
+            input.rows = 3;
+            input.maxLength = 2000;
+            input.addEventListener("input",()=>{review.instructions=input.value;});
+            if (entry.generatedPath) el(body,"p","An identical request reuses the existing image. A different result replaces the preview.","st-caption");
+          }
+          const footer = el(modal.contentEl,"div",undefined,"st-diagram-refine-footer");
+          btn(footer,"Cancel",()=>modal.close());
+          const generate = btn(footer,"Generate",()=>{
+            generate.disabled=true;
+            modal.close();
+            void safe(controller.retryDiagram!(source,entry.pageId,entry.id,review).then(refresh));
+          },"mod-cta");
+          modal.open();
+        });
       }
-      if (entry.issue) {
-        el(card, "p", entry.issue, "st-caption st-diagram-evidence-issue");
-      }
+      if (entry.issue) el(card, "p", entry.issue, "st-caption st-diagram-evidence-issue").setAttribute("role","status");
     }
   }
   private async openDiagramCrop(source: string, pageId: string, id: string, pageNumber: number, bounds: [number, number, number, number]) {

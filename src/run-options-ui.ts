@@ -142,6 +142,7 @@ export interface RunOptionsRenderOptions {
   container: HTMLElement;
   selection: SourceSelection;
   draft: TranscriptionOptions;
+  processors?: readonly Pick<import("./extension-api").ExtensionDescription,"id"|"name"|"version">[];
   profiles: readonly Profile[];
   promptFiles?: PromptFilesPort;
   allowOutputOverride?: boolean;
@@ -173,6 +174,25 @@ export function renderRunOptions(options: RunOptionsRenderOptions): HTMLDetailsE
     select.disabled = options.disabled === true;
     select.addEventListener("change", () => patch("recursive", select.value === "" ? undefined : select.value === "true"));
     recursion.append(label, select); details.append(recursion);
+  }
+  const choices = { ...draft.pageProcessors };
+  for (const processor of options.processors ?? []) {
+    const field = doc.createElement("div"); field.className = "st-option-field";
+    const label = doc.createElement("label"); label.className = "st-option-label"; label.textContent = processor.name;
+    const select = doc.createElement("select"); select.className = "dropdown";
+    select.id = "st-run-" + processor.id; label.htmlFor = select.id;
+    select.disabled = !!options.disabled;
+    for (const [value, text] of [["", "Use source default"], ["on", "On for this run"], ["off", "Off for this run"]]) {
+      const option = doc.createElement("option"); option.value = value; option.textContent = text; select.append(option);
+    }
+    const choice = choices[processor.id];
+    select.value = choice ? choice.enabled ? "on" : "off" : "";
+    select.addEventListener("change", () => {
+      if (!select.value) delete choices[processor.id];
+      else choices[processor.id] = { version: processor.version, enabled: select.value === "on" };
+      patch("pageProcessors", Object.keys(choices).length ? {...choices} : undefined);
+    });
+    field.append(label, select); details.append(field);
   }
   if (options.allowOutputOverride) {
     const destination = doc.createElement("div"); destination.className = "st-option-field st-option-field-wide";

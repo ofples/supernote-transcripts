@@ -193,6 +193,8 @@ function body(run: DigestWorkflowRun): string {
 }
 function makeExcerpt(input: DigestWorkflowInput): string {
   return input.sources.map(source => `- ${sourceLink(source, input.settings.folder)}\n  > ${digestText(source.text
+    .replace(/^---\r?\nnomad_transcripts: true\r?\n(?:supernote_transcripts_version: 1\r?\n)?---\r?\n(?:\r?\n# [^\r\n]*\r?\n)?/, "")
+    .replace(/^Generated transcription\. Handwritten originals are unchanged\.\r?$/m, "")
     .replace(/<!--[^]*?-->/g, " ").replace(/\s+/g, " ").trim().slice(0, 320))}`).join("\n\n");
 }
 function inputFingerprint(input: Omit<DigestWorkflowInput, "hash">): Promise<string> {

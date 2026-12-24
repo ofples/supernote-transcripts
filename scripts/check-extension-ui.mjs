@@ -51,7 +51,7 @@ try {
       running: window.__streamlinedFixture.controller.progress.running, aiEnabled: window.__streamlinedFixture.controller.aiEnabled,
       externalRequests: fixture.counters.processSource.length };
   });
-  assert.deepEqual(evidence.names.sort(), ["cleanup", "diagrams", "fixture-math", "summary"]);
+  assert.deepEqual(evidence.names.sort(), ["cleanup", "diagrams", "equations", "fixture-math", "summary"]);
   assert.equal(evidence.mathFields, 3); assert.equal(evidence.viewCount, 1);
   assert.deepEqual(evidence.detailActions, ["inspect-source"]);
   assert.equal(evidence.sourceInheritance.local, undefined);
@@ -174,6 +174,12 @@ try {
   await page.getByRole("button", { name: "Expand Journal" }).click();
   await page.getByRole("button", { name: "Configure Journal" }).click();
   await page.locator(".st-source-extensions").waitFor();
+  const equations = page.locator(".st-extension-settings").filter({ hasText: "Math and equations" });
+  await equations.locator(".st-extension-inherit input").uncheck();
+  await equations.locator(".st-extension-enabled input").check();
+  await frameCard(page,"Math and equations");
+  await page.screenshot({path: join(output,"equations-source.png")});
+  report.screenshots.push("equations-source.png");
   const mathSourceSettings = page.locator(".st-extension-settings").filter({ hasText: "Math notation" });
   await frameCard(page,"Math notation");
   const inherit = () => page.locator(".st-extension-settings").filter({ hasText: "Math notation" }).locator(".st-extension-inherit input[type=checkbox]").first();
@@ -195,6 +201,7 @@ try {
   await localNotation.selectOption("latex");
   await page.getByRole("button", { name: "Save", exact: true }).click();
   const sourceSaved = await page.evaluate(() => window.__streamlinedFixture.controller.config.rules.find(rule => rule.id === "journal-source")?.extensions?.["fixture-math"]?.settings?.notation);
+  assert.deepEqual(await page.evaluate(() => window.__streamlinedFixture.controller.config.rules.find(rule => rule.id === "journal-source")?.extensions?.equations), {enabled:true});
   assert.equal(sourceSaved, "latex", "source settings Save did not persist its local override");
   report.checks.push("source override inherited state toggled off/on, prompt and fields remained connected, and Save stored the selected local value");
   await page.getByRole("button", { name: "Expand Journal" }).click().catch(() => {});
