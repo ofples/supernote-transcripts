@@ -1,6 +1,6 @@
 # Installation
 
-Supernote Transcripts is an Obsidian community plugin package with the ID `nomad-transcripts`. Install version 0.18.0 manually from the [GitHub prerelease](https://github.com/ofples/supernote-transcripts/releases/tag/v0.18.0).
+Supernote Transcripts is an Obsidian community plugin package with the ID `nomad-transcripts`. Install version 0.19.0 manually from the [GitHub prerelease](https://github.com/ofples/supernote-transcripts/releases/tag/v0.19.0).
 
 For the complete Nomad-to-desktop setup, including the roles of both Supernote Cloud Sync and Obsidian Sync, follow the [end-to-end workflow](workflow.md) first.
 

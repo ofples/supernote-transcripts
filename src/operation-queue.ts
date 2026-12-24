@@ -55,6 +55,7 @@ export class OperationQueue {
     catch { this.entries.pop(); throw Error("Could not record this operation. Check local storage and try again."); }
     this.ports.changed();
     this.wake();
+    return row.id;
   }
 
   cancel(id: string) {

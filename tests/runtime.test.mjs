@@ -5813,3 +5813,35 @@ test("operation queue: pausing while cleanup is checking settings prevents dispa
   await finishOperations(p);
   assert.equal(f.calls.length,1);assert.match(p.operationQueue[0].error,/Paused/);
 });
+
+test("extension enqueueSource returns the visible job ID and runs an external processor after recognition",async()=>{
+  const f=fixture(1),p=f.plugin;
+  p.initializing=false;enableCleanupApi(f);
+  const api=p.extensions;
+  api.register({kind:"source",id:"review-tail",name:"Review tail",version:"1",output:"copy",prepare:()=>"Review the notebook."});
+  const original=globalThis.__response;
+  let started,release;
+  const gate=new Promise(resolve=>{release=resolve;}),ready=new Promise(resolve=>{started=resolve;});
+  globalThis.__response=async request=>{started();await gate;return original(request);};
+  const batch=p.update();await ready;
+  assert.throws(()=>api.enqueueSource("equations",source),/source processor/);
+  const options={copyPath:"Mirror/External.md"};
+  const id=api.enqueueSource("review-tail",source,options);
+  assert.equal(typeof id,"string");assert.equal(p.operationQueue[0].id,id);
+  options.copyPath="Mirror/Changed.md";
+  sourceProcessorResponse(f,"External review.");
+  release();await batch;await finishOperations(p);
+  assert.deepEqual(p.operationQueue,[]);
+  assert.match(f.files.get("Mirror/External.md"),/External review/);
+  assert.equal(f.calls.length,2);
+});
+test("extension enqueueSource accepts idle work but rejects replacement before execution",async()=>{
+  const f=await populatedCleanupFixture(1),p=f.plugin;
+  p.initializing=false;
+  const api=p.extensions,definition={kind:"source",id:"replace-me",name:"Review",version:"1",output:"copy",prepare:()=>"Review"};
+  const unregister=api.register(definition),count=f.calls.length;
+  api.enqueueSource(definition.id,source);
+  unregister();api.register(definition);
+  await finishOperations(p);
+  assert.match(p.operationQueue[0].error,/replaced/);assert.equal(f.calls.length,count);
+});

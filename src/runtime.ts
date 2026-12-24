@@ -204,6 +204,10 @@ export default class SupernoteTranscripts extends Plugin implements Controller {
   }
   queueOperation(request:QueuedOperation):boolean {
     if(!this.task&&!this.progress.running&&!this.workflowRunning&&!this.manualStart&&!this.operations.occupied)return false;
+    this.enqueueOperation(request);
+    return true;
+  }
+  private enqueueOperation(request:QueuedOperation):string {
     if(this.disposed||this.initializing)throw Error("Wait for the plugin to finish loading.");
     this.assertStateReady();
     if(this.progress.budgetBlocked||this.progress.executionBlocked)throw Error("Resolve the active queue issue before adding work.");
@@ -212,8 +216,7 @@ export default class SupernoteTranscripts extends Plugin implements Controller {
       ({cleanup:"Clean up transcript",reprocess:"Re-recognize pages",digest:"Generate digest",diagram:"Refine diagram",transcribe:"Transcribe",update:"Update transcripts","retry-digest":"Retry digest","retry-page":"Retry page","retry-notebook":"Retry notebook"})[request.kind];
     if(request.kind==="processor"&&this.extensionHost.registration(request.processorId)!==request.registration)
       throw Error("This processor changed. Reopen the form.");
-    this.operations.add(request,label,this.operationBinding(request));
-    return true;
+    return this.operations.add(request,label,this.operationBinding(request));
   }
   private async executeQueued(request:QueuedOperation,binding:string){
     this.assertStateReady();
@@ -939,6 +942,11 @@ export default class SupernoteTranscripts extends Plugin implements Controller {
       },
       configuration:(id:string,source?:string)=>effectiveExtensionConfiguration(this.extensionHost,id,this.config,this.extensionRule(source)),
       processSource:(id:string,source:string,options?:SourceProcessorRunOptions)=>this.processSourceExtension(id,source,options),
+      enqueueSource:(id:string,source:string,options:SourceProcessorRunOptions={})=>{
+        const host=this.extensionHost;
+        if(host.definition(id).kind!=="source")throw Error("Choose a registered source processor.");
+        return this.enqueueOperation({kind:"processor",processorId:id,source,registration:host.registration(id),options});
+      },
     });
   }
   get extensionUi():ExtensionUiController {

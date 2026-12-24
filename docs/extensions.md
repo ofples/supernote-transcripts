@@ -158,6 +158,25 @@ await api.processSource("acme-source-summary", sourcePath);
 
 Provide a suitable separate destination through `copyPath` only when the user chooses one. Do not interpret `processSource` completion as permission to replace a managed transcript. Keep `process` pure: it should return Markdown and leave path selection and publication to the host.
 
+## Queue a source processor
+
+The built-in run form automatically queues a registered source processor when another operation is active. A separate plugin command can submit the same work directly from a user action. Check for the optional method because older API v1 hosts lack it.
+
+```ts
+if (api.enqueueSource) {
+  const jobId = api.enqueueSource("acme-source-summary", sourcePath, {
+    copyPath: "Reviews/Weekly summary.md",
+  });
+  // Admission succeeded. Follow the job in Transcripts → Queue.
+} else {
+  await api.processSource("acme-source-summary", sourcePath);
+}
+```
+
+Pass the notebook source path, not its output Markdown path. The call returns a local job ID immediately and throws if admission fails. It starts when idle or waits behind the active batch. The host copies the options and rechecks the registered processor, source, provider, destination and spending limits before use. A disabled or replaced processor cannot silently take over the queued request. The operation writes a separate copy. Use `processSource` for an immediate request whose promise resolves on completion.
+
+The queue is local to this device. Users can cancel pending work and inspect failures in Queue. Restarting Obsidian preserves a receipt and requires resubmission. Page processors such as equations run with each applicable recognition request. File readers supply the input. Neither is a standalone source job.
+
 ## Host-rendered settings and actions
 
 An extension can contribute validated settings fields, a Markdown prompt selector, contextual actions, and an optional custom Settings view. Declare placement explicitly: `settings` is global, `source-settings` is an override on one configured source, `details` is a notebook action area, and `source-row` is the source list. Source settings can inherit global defaults or store local values. The host renders fields and includes their edits in the existing Save/Cancel transaction; extensions do not persist UI edits themselves.

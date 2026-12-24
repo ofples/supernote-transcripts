@@ -208,4 +208,6 @@ export interface TranscriptsExtensionsV1 {
   configure(id: string, configuration: ExtensionConfiguration, source?: string): Promise<void>;
   configuration(id: string, source?: string): ExtensionConfiguration;
   processSource(id: string, source: string, options?: SourceProcessorRunOptions): Promise<void>;
+  /** Submit a source processor to Queue. Returns its local job ID on admission, not completion. */
+  enqueueSource?(id: string, source: string, options?: SourceProcessorRunOptions): string;
 }

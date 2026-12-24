@@ -2,7 +2,7 @@
 
 Supernote Transcripts is an Obsidian plugin that reads selected Supernote `.note` notebooks and creates or updates Markdown transcripts using an AI provider you configure. It keeps notebook files as read-only source material. You choose which notebooks to mirror and where to save the Markdown.
 
-Version **0.18.0** is available as a prerelease. Download the manual-install ZIP from the [v0.18.0 GitHub release](https://github.com/ofples/supernote-transcripts/releases/tag/v0.18.0). The optional **Supernote Bridge 0.6.1** Android app is available from the [Bridge 0.6.1 release](https://github.com/ofples/supernote-transcripts/releases/tag/bridge-v0.6.1). See [installation](docs/installation.md) and [validation notes](VALIDATION.md) for setup and compatibility.
+Version **0.19.0** is available as a prerelease. Download the manual-install ZIP from the [v0.19.0 GitHub release](https://github.com/ofples/supernote-transcripts/releases/tag/v0.19.0). The optional **Supernote Bridge 0.6.1** Android app is available from the [Bridge 0.6.1 release](https://github.com/ofples/supernote-transcripts/releases/tag/bridge-v0.6.1). See [installation](docs/installation.md) and [validation notes](VALIDATION.md) for setup and compatibility.
 
 ## Start here
 
@@ -12,6 +12,7 @@ Version **0.18.0** is available as a prerelease. Download the manual-install ZIP
 - [Troubleshooting](docs/troubleshooting.md): common source, sync, provider, and recovery problems.
 - [Workflow screenshots](docs/screenshots/README.md)
 - [Project history](HISTORY.md): earlier release notes and development record.
+- [0.19.0 release notes](release-notes/0.19.0.md)
 - [0.18.0 release notes](release-notes/0.18.0.md)
 - [Contributing](CONTRIBUTING.md)
 - [Native Digest workflow](docs/native-digests.md): optional Android handoff from a selected Reader excerpt.
@@ -25,6 +26,12 @@ Recognition can use paid provider capacity. Start paused, select only the notebo
 
 The plugin is independent of optional page viewers and themes. Page links can be used without an optional reader; a compatible desktop `.note` viewer may open the selected page, and otherwise Transcripts shows a read-only page preview. See [page links](PAGE_LINKS.md), [Native Digests](docs/native-digests.md), and [component boundaries](INTEGRATION.md).
 
+## Queue follow-up actions
+
+While recognition runs, use notebook details to queue cleanup, source summaries, page re-recognition, or diagram refinement. Digests, retries, and updates can also be queued. The Queue view shows waiting and failed actions. Unchanged verified transcripts skip redundant processing.
+
+Content plugins can submit registered source processors through the public extension API. Use `api.enqueueSource(id, source, options)` to receive a queue job ID and follow its progress in Queue. See the [extension API](docs/extensions.md) for details. Unfinished action receipts remain visible after restart for manual review and resubmission.
+
 ## Build from source
 
 Version 0.18.0 adds Markdown prompt files and diagram workflows, desktop PDF and image sources, and optional local daily digests. See [Markdown prompts and diagrams](docs/markdown-prompts-and-diagrams.md) and [Desktop documents and daily digests](docs/user-guide.md#desktop-documents-and-daily-digests) for setup and limits.
@@ -33,7 +40,7 @@ Version 0.18.0 adds Markdown prompt files and diagram workflows, desktop PDF and
 
 For a detected diagram, open **Review diagrams → Refine with AI** to choose a Markdown prompt and optional one-off instructions. Review the original and the result before choosing which one to embed. Image requests can incur charges.
 
-The unreleased Digests workflow adds manual AI summaries or local excerpts, Markdown digest prompts, source and period selection, shared Automation scheduling, and durable recovery. Scheduled work runs while Obsidian is active. Optional Cloud/Wi-Fi refresh uses a dedicated safe companion API; see the [adapter candidate and limits](integrations/supernote-cloud-sync/README.md).
+The Digests workflow adds manual AI summaries or local excerpts, Markdown digest prompts, source and period selection, shared Automation scheduling, and durable recovery. Scheduled work runs while Obsidian is active. Optional Cloud/Wi-Fi refresh uses a dedicated safe companion API; see the [adapter candidate and limits](integrations/supernote-cloud-sync/README.md).
 
 Most users can install the prerelease ZIP using the [installation guide](docs/installation.md). To build the plugin yourself, use Node.js 22 and npm, matching the project’s CI build environment. From this directory, run:
 
