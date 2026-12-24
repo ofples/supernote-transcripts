@@ -3695,7 +3695,13 @@
 }
 .st-fullscreen-modal.st-workflow-screen .st-queue-live .st-queue-copy > .st-caption { margin-inline-start: 24px; }
 .st-fullscreen-modal.st-workflow-screen .st-queue-live .st-queue-copy > .st-caption:first-child { margin-inline-start: 0; }
-.st-fullscreen-modal.st-workflow-screen:has(.st-queue-live) .st-footer .st-update { width: 100%; }
+.st-fullscreen-modal.st-workflow-screen:has(.st-queue-live) .st-footer .st-actions {
+  display:flex; justify-content:flex-end; gap:8px; width:100%;
+}
+.st-fullscreen-modal.st-workflow-screen:has(.st-queue-live) .st-footer :is(.st-update,.st-queue-update) {
+  width:auto; flex:0 0 auto; white-space:nowrap;
+}
+.st-fullscreen-modal .st-queue-update[hidden] { display:none; }
 
 /* The folder path is a single control group above a flat list. */
 .st-fullscreen-modal.st-workflow-screen .st-browser-navigation > :is(.st-browser-breadcrumbs, .st-browser-location) {
@@ -4607,3 +4613,18 @@
 .st-fullscreen-modal.st-workflow-screen .st-browser-tools:has(.st-run-options[open]) .st-browser-parent { grid-column:1; grid-row:1; }
 .st-fullscreen-modal .st-digest-schedule-card .st-digest-schedule-editor { padding:0; margin:0; }
 .st-fullscreen-modal .st-extension-settings:has(> .st-extension-enabled input:not(:checked)) > :is(.st-extension-field,.st-extension-prompt,.st-extension-advanced) { display:none; }
+
+/* Additional operations share the queue's existing layout and controls. */
+.st-fullscreen-modal .st-operation-queue { margin-block: 16px; }
+.st-fullscreen-modal .st-operation-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 12px 0; border-bottom: 1px solid var(--background-modifier-border);
+}
+.st-fullscreen-modal .st-operation-copy { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.st-fullscreen-modal .st-operation-copy p { margin: 4px 0 0; }
+.st-fullscreen-modal .st-operation-actions { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
+.st-fullscreen-modal .st-operation-actions button { white-space: nowrap; }
+@media (max-width: 480px) {
+  .st-fullscreen-modal .st-operation-row { flex-wrap: wrap; }
+  .st-fullscreen-modal .st-operation-copy { flex-basis: 100%; }
+}

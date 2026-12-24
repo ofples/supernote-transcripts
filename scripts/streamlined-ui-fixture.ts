@@ -484,7 +484,7 @@ export default class StreamlinedUIFixture {
       let fixtureDisposed = false;
       controller.config.extensions = {};
       controller.extensionUi = createExtensionUiHost({ registry, config: () => controller.config, notebook: (source: string) => controller.store.notebooks[source],
-        format: (source: string) => /\.note$/i.test(source) ? "supernote" : undefined, busy: () => !!controller.progress.running,
+        format: (source: string) => /\.note$/i.test(source) ? "supernote" : undefined, busy: () => !!controller.progress.running, canQueue: () => !!controller.queueOperation,
         aiEnabled: () => !!controller.aiEnabled, blocked: () => undefined, disposed: () => fixtureDisposed, signal: fixtureAbort.signal,
         processSource: async (id: string, source: string, options: any) => { extensionFixture.counters.processSource.push({ id, source, options: copy(options ?? {}) }); } });
       extensionFixture.registry = registry;

@@ -296,7 +296,12 @@ export function installUI(plugin: Plugin, c: Controller) {
   plugin.addCommand({
     id: "update",
     name: "Update mirrors",
-    callback: () => safe(c.update()),
+    callback: () => {
+      try {
+        if (c.queueOperation?.({kind:"update"})) { new Notice("Update added to the queue."); return; }
+        return safe(c.update());
+      } catch (error) { new Notice(err(error)); }
+    },
   });
   plugin.addCommand({
     id: "pause",
@@ -1414,6 +1419,12 @@ class MirrorsModal extends Modal {
     const range = run.range.from === run.range.to ? run.range.from : `${run.range.from} – ${run.range.to}`;
     return `${range} · ${run.stage}`;
   }
+  private retryDigest(id:string,options:{copy?:boolean;allowRequest?:boolean}={}){
+    try{
+      if(!this.queueIfBusy({kind:"retry-digest",runId:id,options},"Digest retry"))
+        safe(this.c.retryDigestRun?.(id,options)??Promise.resolve());
+    }catch(error){new Notice(err(error));}
+  }
   private renderDigestHistory(parent: HTMLElement) {
     parent.empty();
     const status = this.c.digestWorkflowStatus;
@@ -1456,15 +1467,15 @@ class MirrorsModal extends Modal {
         }, "st-button st-text-button");
       }
       if (run.stage === "failed") {
-        btn(row, "Retry safe steps", () => safe(this.c.retryDigestRun?.(run.id) ?? Promise.resolve()), "st-button st-text-button").disabled = !this.c.retryDigestRun;
+        btn(row, "Retry safe steps", () => this.retryDigest(run.id), "st-button st-text-button").disabled = !this.c.retryDigestRun;
       }
       if (run.hasGenerated && ["generated", "publish", "failed"].includes(run.stage)) {
-        btn(row, "Recover as copy", () => safe(this.c.retryDigestRun?.(run.id, { copy: true }) ?? Promise.resolve()), "st-button st-text-button").disabled = !this.c.retryDigestRun;
+        btn(row, "Recover as copy", () => this.retryDigest(run.id,{copy:true}), "st-button st-text-button").disabled = !this.c.retryDigestRun;
       }
       if (run.stage === "uncertain") {
         btn(row, "Retry AI request", () => {
           if (!window.confirm("The previous AI request may have completed. Retrying can send another paid request. Continue?")) return;
-          safe(this.c.retryDigestRun?.(run.id, { allowRequest: true }) ?? Promise.resolve());
+          this.retryDigest(run.id,{allowRequest:true});
         }, "st-button st-text-button st-digest-retry-request").disabled = !this.c.retryDigestRun;
       }
     }
@@ -1476,7 +1487,7 @@ class MirrorsModal extends Modal {
   }
   private refreshDigestsLive() {
     const generate=this.footer.querySelector<HTMLButtonElement>(".st-digest-generate");
-    if(generate)generate.disabled=this.digestManualBusy||!!this.c.digestWorkflowStatus?.running||!this.c.generateDigest||!this.digestSelectionIds.length||(this.digestWorkflowDraft?.mode==="ai"&&!aiOn(this.c));
+    if(generate)generate.disabled=this.digestManualBusy||(!!this.c.digestWorkflowStatus?.running&&!this.c.queueOperation)||!this.c.generateDigest||!this.digestSelectionIds.length||(this.digestWorkflowDraft?.mode==="ai"&&!aiOn(this.c));
     const status = this.c.digestWorkflowStatus;
     if (this.digestLive) {
       const message = status?.running
@@ -1552,7 +1563,7 @@ class MirrorsModal extends Modal {
     const save = btn(actions, this.digestSettingsBusy ? "Saving…" : "Save digest settings", () => void this.saveDigestWorkflowSettings(), "st-button st-text-button");
     save.disabled = this.digestSettingsBusy || !this.c.saveDigestWorkflowSettings || !this.digestSelectionIds.length;
     const generate = btn(actions, this.digestManualBusy ? "Generating…" : "Generate now", () => void this.generateDigestNow(), "st-button st-primary st-digest-generate");
-    generate.disabled = this.digestManualBusy || !!status?.running || !this.c.generateDigest || !this.digestSelectionIds.length || settings.mode === "ai" && !aiOn(this.c);
+    generate.disabled = this.digestManualBusy || (!!status?.running && !this.c.queueOperation) || !this.c.generateDigest || !this.digestSelectionIds.length || settings.mode === "ai" && !aiOn(this.c);
   }
   private async saveDigestWorkflowSettings() {
     const settings = this.digestWorkflowDraft;
@@ -1587,6 +1598,7 @@ class MirrorsModal extends Modal {
     const options: Partial<DigestWorkflowSettings> = { ...settings, ruleIds };
     try {
       validateDigestWorkflowSettings({ ...settings, ruleIds });
+      if (this.queueIfBusy({kind:"digest", options}, "Digest")) return;
       this.digestManualBusy = true;
       if (this.digestLive) setText(this.digestLive, "Preparing digest…");
       const buttons = Array.from(this.footer.querySelectorAll<HTMLButtonElement>("button"));
@@ -1626,6 +1638,11 @@ class MirrorsModal extends Modal {
       () => this.openDigests(),
       `st-desktop-tab st-view-tab${active === "digests" ? " is-active" : ""}`,
     ).toggleAttribute("aria-current", active === "digests");
+  }
+  private queueIfBusy(operation: Parameters<NonNullable<Controller["queueOperation"]>>[0], label: string): boolean {
+    if (!this.c.queueOperation?.(operation)) return false;
+    new Notice(`${label} added to the queue.`);
+    return true;
   }
   private updateClick() {
     const p = this.c.progress;
@@ -1983,9 +2000,22 @@ class MirrorsModal extends Modal {
       () => this.updateClick(),
       "st-button st-primary st-update",
     );
+    if (this.c.queueOperation) {
+      const enqueue = btn(actions, "Queue update", () => {
+        try { if(!this.queueIfBusy({kind:"update"}, "Update"))safe(this.c.update()); }
+        catch (error) { new Notice(err(error)); }
+      }, "st-button st-text-button st-queue-update");
+      actions.prepend(enqueue);
+      enqueue.hidden = !this.c.progress.running;
+    }
     this.refreshQueue();
   }
   private refreshQueue() {
+    const enqueueUpdate = this.footer.querySelector<HTMLButtonElement>(".st-queue-update");
+    if (enqueueUpdate) {
+      enqueueUpdate.hidden = !this.c.progress.running;
+      enqueueUpdate.disabled = !!this.c.progress.stateBlocked;
+    }
     if (!this.summary) return;
     const q = this.c.queueView;
     if (!q) return;
@@ -2020,6 +2050,9 @@ class MirrorsModal extends Modal {
       this.c.progress.stage,
       (this.c.progress as typeof this.c.progress & { executionBlocked?: string }).executionBlocked,
       this.c.progress.detail,
+      this.c.operationQueue,
+      this.c.progress.checked,
+      this.c.progress.total,
       (this.c.progress as ManualProgress).manualSources,
       (this.c.store.queue as ManualQueueTask[] | undefined)?.filter((task) => task.manual).map((task) => task.source),
       [...this.recognitionNowBusy].sort(),
@@ -2051,11 +2084,19 @@ class MirrorsModal extends Modal {
         this.renderStateBlockedNotice(this.summary);
       const overview = el(this.summary, "section", undefined, "st-queue-overview");
       const manualWorking = !!q.working && this.currentManualSources().includes(q.working.source);
-      const globalStatus = manualWorking
+      const operations = this.c.operationQueue ?? [];
+      const waitingOperations = operations.filter(operation => operation.status === "waiting").length;
+      const failedOperations = operations.filter(operation => operation.status === "failed").length;
+      const pausedOperations = operations.filter(operation => operation.status === "paused").length;
+      const runningOperation = operations.find(operation => operation.status === "running");
+      const globalStatus = queueActive && this.c.progress.stage==="Checking sources"
+        ? this.c.progress.total ? `Checking sources · ${this.c.progress.checked} of ${this.c.progress.total}` : "Checking sources"
+        : runningOperation ? runningOperation.label
+        : manualWorking
         ? "Manual transcription"
         : this.currentManualSources().length
         ? "Manual request queued"
-        : this.c.progress.stage === "Checking notebook pages"
+        : queueActive && this.c.progress.stage === "Checking notebook pages"
         ? `Checking notebooks · ${this.c.progress.checked} of ${this.c.progress.total}`
         : this.c.progress.budgetBlocked
         ? ((this.c as Controller & { provider?: string }).provider === "subscription" ? "Usage limit reached" : "Spending paused")
@@ -2067,6 +2108,9 @@ class MirrorsModal extends Modal {
         ? this.c.progress.paused
           ? "Finishing current page"
           : "Updating notebooks"
+        : waitingOperations ? `${waitingOperations} action${waitingOperations === 1 ? "" : "s"} waiting`
+        : pausedOperations ? "Queued actions paused"
+        : failedOperations ? "Queued actions need attention"
         : q.waiting.length
           ? `${q.waiting.length} ${q.waiting.length === 1 ? "notebook" : "notebooks"} waiting`
           : q.paused.length
@@ -2080,9 +2124,9 @@ class MirrorsModal extends Modal {
       setIcon(statusIcon, q.working ? "refresh-cw" : attentionCount ? "circle-alert" : "list");
       el(statusLine, "strong", globalStatus, "st-queue-status");
       const counts = [
-        q.waiting.length ? `${q.waiting.length} waiting` : "",
-        q.paused.length ? `${q.paused.length} paused` : "",
-        attentionCount ? `${attentionCount} need attention` : "",
+        q.waiting.length + waitingOperations ? `${q.waiting.length + waitingOperations} waiting` : "",
+        q.paused.length + pausedOperations ? `${q.paused.length + pausedOperations} paused` : "",
+        attentionCount + failedOperations ? `${attentionCount + failedOperations} need${attentionCount + failedOperations===1?"s":""} attention` : "",
       ].filter(Boolean);
       if (counts.length) el(
         statusLine,
@@ -2144,9 +2188,11 @@ class MirrorsModal extends Modal {
           : undefined;
         const total = workingView?.total || current?.total || q.working.total || 0;
         const completed = workingView?.ready ?? (current ? Math.max(0, current.number - 1) : 0);
-        const cleaningUp = /cleanup/i.test(q.working.stage);
-        const workingStatus = cleaningUp ? "Cleaning up document" : total && completed >= total
-          ? "Finishing up" : undefined;
+        const cleaningUp = /clean(?:up|ing)/i.test(q.working.stage);
+        const stage = q.working.stage;
+        const workingStatus = cleaningUp ? "Cleaning up document" :
+          /sav(?:e|ing)|publish|commit|writ/i.test(stage) ? stage :
+          total && completed >= total && stage ? stage : undefined;
         if (workingState) this.queueProgress(copy, q.working.source, workingStatus);
         else if (total) progressBar(row, { total, ratio: completed / total }, `${base(q.working.source)} pages ready`);
         if (!workingState) el(copy, "p", workingStatus ?? (total ? `${completed} of ${total} pages ready` : "Working"), "st-caption");
@@ -2239,6 +2285,32 @@ class MirrorsModal extends Modal {
           () => safe(this.c.setNotebookPaused(source, true)),
         );
         pause.dataset.queueKey = `pause:${source}`;
+      }
+      const visibleOperations = operations.filter(operation =>
+        !(operation.status === "running" && q.working && operation.source === q.working.source));
+      if (visibleOperations.length) {
+        const section = el(this.summary, "section", undefined, "st-operation-queue");
+        el(section, "h2", "Queued actions", "st-section-heading");
+        for (const operation of visibleOperations) {
+          const row = el(section, "article", undefined, "st-operation-row");
+          const copy = el(row, "div", undefined, "st-operation-copy");
+          el(copy, "strong", operation.label);
+          el(copy, "p", [
+            operation.status === "waiting" ? "Waiting" : operation.status === "running" ? "Running" :
+              operation.status === "paused" ? "Paused" : "Needs attention",
+            operation.source ? base(operation.source) : "",
+          ].filter(Boolean).join(" · "), "st-caption");
+          if (operation.error) el(copy, "p", operation.error, "st-caption st-error");
+          const actions = el(row, "div", undefined, "st-operation-actions");
+          if (operation.status === "paused" && this.c.resumeOperation)
+            btn(actions, "Resume", () => {
+              try { this.c.resumeOperation?.(operation.id); } catch (error) { new Notice(err(error)); }
+            }, "st-button st-text-button").dataset.queueKey = "operation-resume:" + operation.id;
+          if (operation.status !== "running" && this.c.cancelOperation)
+            btn(actions, operation.status === "failed" ? "Dismiss" : "Cancel", () => {
+              try { this.c.cancelOperation?.(operation.id); } catch (error) { new Notice(err(error)); }
+            }, "st-button st-text-button").dataset.queueKey = "operation-cancel:" + operation.id;
+        }
       }
       this.queueSection(this.summary, "Paused", q.paused, true);
       this.queueSection(
@@ -6232,7 +6304,10 @@ class MirrorsModal extends Modal {
           const generate = btn(footer,"Generate",()=>{
             generate.disabled=true;
             modal.close();
-            void safe(controller.retryDiagram!(source,entry.pageId,entry.id,review).then(refresh));
+            try {
+              if (!this.queueIfBusy({kind:"diagram", source, pageId:entry.pageId, id:entry.id, review}, "Diagram refinement"))
+                void safe(controller.retryDiagram!(source,entry.pageId,entry.id,review).then(refresh));
+            } catch (error) { new Notice(err(error)); }
           },"mod-cta");
           modal.open();
         });
@@ -6694,7 +6769,29 @@ class MirrorsModal extends Modal {
       const closeButton=modal.modalEl.querySelector<HTMLButtonElement>(".modal-close-button");
       const cancel=btn(actions,"Cancel",()=>{if(!running)modal.close();},"st-button st-text-button");
       modal.modalEl.addEventListener("keydown",event=>{if(event.key==="Escape"&&running)event.preventDefault();});
-      const run=btn(actions,"Generate copy",()=>{if(running)return;const invalid=root.querySelector(":invalid") as HTMLInputElement|null;if(invalid){invalid.reportValidity?.();return;}let latest:ExtensionUiItem|undefined;try{latest=this.c.extensionUi?.snapshot(processorContext).find(candidate=>candidate.id===_extensionId);}catch{}if(!item||latest?.registration!==item.registration){error.textContent="This processor was replaced. Close this form and reopen it before running.";error.hidden=false;return;}running=true;run.disabled=true;cancel.disabled=true;if(closeButton)closeButton.disabled=true;setText(run,"Processing…");void this.c.extensionUi!.processSource(_extensionId,source,{...(copyPath.trim()?{copyPath:copyPath.trim()}:{}),...(promptFile?{promptFile}:{}),...(item.settings?.fields?.some(field=>!field.placements||field.placements.includes("source-settings"))?{settings:runSettings}:{})},item.registration).then(()=>modal.close()).catch(reason=>{error.textContent=err(reason);error.hidden=false;running=false;run.disabled=false;cancel.disabled=false;if(closeButton)closeButton.disabled=false;setText(run,"Generate copy");});},"st-button st-primary");
+      const run=btn(actions,"Generate copy",()=>{
+        if(running)return;
+        const invalid=root.querySelector(":invalid") as HTMLInputElement|null;
+        if(invalid){invalid.reportValidity?.();return;}
+        let latest:ExtensionUiItem|undefined;
+        try{latest=this.c.extensionUi?.snapshot(processorContext).find(candidate=>candidate.id===_extensionId);}catch{}
+        if(!item||latest?.registration!==item.registration){error.textContent="This processor was replaced. Close this form and reopen it before running.";error.hidden=false;return;}
+        const options={
+          ...(copyPath.trim()?{copyPath:copyPath.trim()}:{}),
+          ...(promptFile?{promptFile}:{}),
+          ...(item.settings?.fields?.some(field=>!field.placements||field.placements.includes("source-settings"))?{settings:runSettings}:{})
+        };
+        try {
+          if(this.queueIfBusy({kind:"processor", source, processorId:_extensionId, registration:item.registration, options}, "Source processing")){
+            modal.close(); return;
+          }
+        } catch(reason){error.textContent=err(reason);error.hidden=false;return;}
+        running=true;run.disabled=true;cancel.disabled=true;if(closeButton)closeButton.disabled=true;setText(run,"Processing…");
+        void this.c.extensionUi!.processSource(_extensionId,source,options,item.registration).then(()=>modal.close()).catch(reason=>{
+          error.textContent=err(reason);error.hidden=false;running=false;run.disabled=false;cancel.disabled=false;
+          if(closeButton)closeButton.disabled=false;setText(run,"Generate copy");
+        });
+      },"st-button st-primary");
     };
     modal.open();
   }
@@ -6730,7 +6827,7 @@ class MirrorsModal extends Modal {
   private documentActionReason(state: Controller["store"]["notebooks"][string], kind: "cleanup" | "reprocess") {
     if (this.c.progress.stateBlocked) return "Saved plugin state is unavailable.";
     if (!aiOn(this.c)) return "Turn on AI recognition in Settings to run this action.";
-    if (this.c.progress.running) return "Wait for the current request to finish.";
+    if (this.c.progress.running && !this.c.queueOperation) return "Wait for the current request to finish.";
     const rule = this.c.config.rules.find((item) => item.id === state.ruleId);
     if (state.paused || rule?.paused) return "Resume this notebook before running it.";
     if (rule && !rule.enabled) return "Turn this source on before running it.";
@@ -6738,7 +6835,7 @@ class MirrorsModal extends Modal {
       if (!this.c.cleanupDocument || !this.c.cleanupEstimate) return "Document cleanup is unavailable in this runtime.";
       if (!this.cleanupModel.trim()) return "Choose a valid cleanup model.";
       const complete = state.desired.length > 0 && state.desired.every((page) => state.pages[page.id]?.fingerprint === page.fingerprint);
-      if (!complete) return "Recognize all pages before cleanup.";
+      if (!complete && !(this.c.progress.running && this.c.queueOperation)) return "Recognize all pages before cleanup.";
       if (this.cleanupSaveCopy && !this.cleanupCopyPath.trim()) return "Enter a path for the cleaned copy.";
     } else {
       if (!this.c.reprocessPages || !this.c.reprocessEstimate) return "Page re-recognition is unavailable in this runtime.";
@@ -6847,7 +6944,7 @@ class MirrorsModal extends Modal {
       const reason = el(root, "p", "", "st-caption st-attention-reason st-action-disabled-reason");
       const actions = el(this.footer, "div", undefined, "st-actions");
       btn(actions, "Cancel", () => this.goBack(), "st-button st-text-button");
-      const run = btn(actions, this.cleanupBusySource === state.source ? "Cleaning up…" : "Clean up document", () => void this.runDocumentCleanup(state.source), "st-button st-primary st-cleanup-run");
+      const run = btn(actions, this.cleanupBusySource === state.source ? "Cleaning up…" : this.c.progress.running && this.c.queueOperation ? "Add to queue" : "Clean up document", () => void this.runDocumentCleanup(state.source), "st-button st-primary st-cleanup-run");
       const updateRunState = () => {
         const message = this.documentActionReason(state, "cleanup");
         reason.hidden = !message;
@@ -7091,7 +7188,7 @@ class MirrorsModal extends Modal {
       const reason = el(root, "p", "", "st-caption st-attention-reason st-action-disabled-reason");
       const actions = el(this.footer, "div", undefined, "st-actions");
       btn(actions, "Cancel", () => this.goBack(), "st-button st-text-button");
-      const run = btn(actions, this.reprocessBusy ? "Re-recognizing…" : "Re-recognize selected pages", () => void this.runDocumentReprocess(state.source), "st-button st-primary st-reprocess-run");
+      const run = btn(actions, this.reprocessBusy ? "Re-recognizing…" : this.c.progress.running && this.c.queueOperation ? "Add to queue" : "Re-recognize selected pages", () => void this.runDocumentReprocess(state.source), "st-button st-primary st-reprocess-run");
       const updateRunState = () => {
         const message = this.documentActionReason(state, "reprocess");
         reason.hidden = !message;
@@ -7119,20 +7216,28 @@ class MirrorsModal extends Modal {
     }
     const reason = this.documentActionReason(state, "cleanup");
     if (reason) { new Notice(reason); return; }
+    const options = {
+      model: this.cleanupModel,
+      saveCopy: this.cleanupSaveCopy,
+      extraInstructions: this.cleanupExtraInstructions,
+      promptFile: this.cleanupPrompt,
+      removePageComments: this.cleanupSaveCopy && this.cleanupRemovePageComments,
+      ...(this.cleanupSaveCopy ? { copyPath: this.cleanupCopyPath.trim() } : {}),
+    };
+    try {
+      if (this.queueIfBusy({kind:"cleanup", source, options}, "Cleanup")) {
+        this.screen = this.actionReturnScreen;
+        this.render();
+        return;
+      }
+    } catch (error) { new Notice(err(error)); return; }
     const workflowScreen = this.screen;
     const returnScreen = this.actionReturnScreen;
     let completed = false;
     this.cleanupBusySource = source;
     this.render();
     try {
-      await this.c.cleanupDocument(source, {
-        model: this.cleanupModel,
-        saveCopy: this.cleanupSaveCopy,
-        extraInstructions: this.cleanupExtraInstructions,
-        promptFile: this.cleanupPrompt,
-        removePageComments: this.cleanupSaveCopy && this.cleanupRemovePageComments,
-        ...(this.cleanupSaveCopy ? { copyPath: this.cleanupCopyPath.trim() } : {}),
-      });
+      await this.c.cleanupDocument(source, options);
       new Notice(this.cleanupSaveCopy ? "Cleaned transcript saved as a separate copy." : "Transcript cleanup completed; the previous version is in history.");
       completed = true;
     } catch (error) {
@@ -7155,6 +7260,14 @@ class MirrorsModal extends Modal {
     }
     const reason = this.documentActionReason(state, "reprocess");
     if (reason) { new Notice(reason); return; }
+    try {
+      if (this.queueIfBusy({kind:"reprocess", source, range:this.reprocessRange.trim(), outdatedOnly:this.outdatedOnly}, "Re-recognition")) {
+        this.invalidateReprocessImagePreviews();
+        this.screen = this.actionReturnScreen;
+        this.render();
+        return;
+      }
+    } catch (error) { new Notice(err(error)); return; }
     const workflowScreen = this.screen;
     const returnScreen = this.actionReturnScreen;
     let completed = false;
@@ -7226,12 +7339,14 @@ class MirrorsModal extends Modal {
     if (legacyFailure || executionIssue) {
       const retryNotebook = btn(root, "Retry notebook", () => {
         if (this.c.progress.stateBlocked) return new Notice(this.stateBlockedMessage());
+        try{if(this.queueIfBusy({kind:"retry-notebook",source:state.source},"Notebook retry"))return;}
+        catch(error){new Notice(err(error));return;}
         safe(this.c.retryNotebook(state.source).then(() => {
         this.notebookRetryQueued.add(state.source);
         this.refreshPageIssues(this.displayStore.notebooks[state.source]);
       }));
       }, "st-button st-text-button");
-      retryNotebook.disabled = this.c.progress.running || !!this.c.progress.stateBlocked;
+      retryNotebook.disabled = (this.c.progress.running && !this.c.queueOperation) || !!this.c.progress.stateBlocked;
     }
     for (const issue of issues) {
       const row = el(root, "article", undefined, "st-page-issue");
@@ -7244,6 +7359,8 @@ class MirrorsModal extends Modal {
         if (this.c.progress.stateBlocked) return new Notice(this.stateBlockedMessage());
         const controller = this.c as Controller & { retryPage?: (source: string, pageId: string) => Promise<void> };
         if (!controller.retryPage) return;
+        try{if(this.queueIfBusy({kind:"retry-page",source:state.source,pageId:issue.id},"Page retry"))return;}
+        catch(error){new Notice(err(error));return;}
         const pending = this.actionGate.run(
           `page-action:${state.source}:${issue.id}`,
           () => controller.retryPage!(state.source, issue.id),
@@ -7254,7 +7371,7 @@ class MirrorsModal extends Modal {
           this.refreshPageIssuesAfterAction(state.source);
         }));
       }, "st-button st-text-button");
-      retryPage.disabled = this.c.progress.running || !!this.c.progress.stateBlocked;
+      retryPage.disabled = (this.c.progress.running && !this.c.queueOperation) || !!this.c.progress.stateBlocked;
       if (issue.status !== "skipped")
         {
           const skipPage = btn(actions, "Skip", () => {

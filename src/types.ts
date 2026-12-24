@@ -349,7 +349,31 @@ export interface QueueEstimate {
   seconds?: number;
   requests: number;
 }
+export type QueuedOperation =
+  | {kind:"cleanup";source:string;options:NonNullable<Parameters<Controller["cleanupDocument"]>[1]>}
+  | {kind:"processor";source:string;processorId:string;registration:number;options:import("./extension-api").SourceProcessorRunOptions}
+  | {kind:"reprocess";source:string;range:string;outdatedOnly:boolean}
+  | {kind:"digest";options:Partial<import("./digest-workflow").DigestWorkflowSettings>}
+  | {kind:"diagram";source:string;pageId:string;id:string;review?:DiagramReviewRequest}
+  | {kind:"retry-digest";runId:string;options:{copy?:boolean;allowRequest?:boolean}}
+  | {kind:"retry-page";source:string;pageId:string}
+  | {kind:"retry-notebook";source:string}
+  | {kind:"transcribe";selection:SourceSelection;options:TranscriptionOptions}
+  | {kind:"update"};
+
+export interface OperationRow {
+  id:string;
+  label:string;
+  source?:string;
+  status:"waiting"|"running"|"failed"|"paused";
+  error?:string;
+}
+
 export interface Controller {
+  readonly operationQueue?: readonly OperationRow[];
+  queueOperation?(operation:QueuedOperation):boolean;
+  cancelOperation?(id:string):void;
+  resumeOperation?(id:string):void;
   readonly extensionUi?:import("./extension-ui").ExtensionUiController;
   sourceFormat?(path:string):string|undefined;
   readonly documentInputsAvailable?:boolean;

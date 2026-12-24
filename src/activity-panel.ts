@@ -7,6 +7,15 @@ type ActivityLog = ReturnType<typeof CreateActivityLog>;
 export type ActivityIssue = { source: string; label: string; nextAction: string; ruleId?: string; pageId?: string; pageNumber?: number };
 const timeLabel = (at: number) => new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 
+function operationStatus(controller: Controller, status: string){
+  const rows=controller.operationQueue??[];
+  const running=rows.find(row=>row.status==="running");
+  const waiting=rows.filter(row=>row.status==="waiting").length;
+  const failed=rows.some(row=>row.status==="failed");
+  const stage=running?.label??(controller.progress.running?status:failed?"Needs attention":waiting?"Waiting":rows.length?"Paused":status);
+  return waiting ? stage+" · "+waiting+" queued" : stage;
+}
+
 class ActivityModal extends Modal {
   private off?: () => void;
   private timer?: number;
@@ -67,7 +76,7 @@ class ActivityModal extends Modal {
   private refresh() {
     const state = this.activity.update(this.controller.progress, this.controller.displayStore ?? this.controller.store);
     const digest = this.controller.digestWorkflowStatus;
-    this.status.textContent = digest?.running ? `Digest · ${digest.stage}` : state.status;
+    this.status.textContent = digest?.running ? `Digest · ${digest.stage}` : operationStatus(this.controller,state.status);
     this.elapsed.textContent = digest?.running ? "Digest workflow is running. Open Digests to review its stage and recovery options." : state.phase === "Checking"
       ? `${state.checked}/${state.checkTotal} notebooks checked${state.outcome === "running" ? ` · ${formatElapsed(state.elapsedMs)}` : ""}`
       : state.outcome === "running"
@@ -145,9 +154,11 @@ export function installActivityPanel(plugin: Plugin, controller: Controller, onI
     const digest = controller.digestWorkflowStatus;
     const digestNeedsAttention = !!digest?.issue;
     const digestActive = !!digest?.running;
-    const status = digestActive ? `Digest · ${digest.stage}` : digestNeedsAttention ? "Digest · Needs attention" : state.status;
+    const actions=controller.operationQueue??[];
+    const failed=actions.some(row=>row.status==="failed");
+    const status = digestActive ? `Digest · ${digest.stage}` : digestNeedsAttention ? "Digest · Needs attention" : operationStatus(controller,state.status);
     label.textContent = `${digestActive || digestNeedsAttention ? "Digests" : "Transcripts"} · ${status}`;
-    item.classList.toggle("st-needs-attention", digestNeedsAttention);
+    item.classList.toggle("st-needs-attention", digestNeedsAttention||failed);
     item.setAttribute("aria-label", `Transcript activity: ${status}`);
   };
   const open = () => {
@@ -158,6 +169,7 @@ export function installActivityPanel(plugin: Plugin, controller: Controller, onI
   const openStatus = () => {
     const digest = controller.digestWorkflowStatus;
     if ((digest?.running || digest?.issue) && openDigests) openDigests();
+    else if(controller.operationQueue?.length&&openQueue)openQueue();
     else open();
   };
   item.addEventListener("click", openStatus);

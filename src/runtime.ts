@@ -1,6 +1,8 @@
 import { Plugin, Platform, requestUrl, Notice, parseYaml } from "obsidian";
 import { VaultPromptLibrary } from "./vault-prompt-library";
 import { ExtensionRegistry, checkedExtensionConfiguration, checkedExtensionConfigurations, checkedProcessorText, checkedProcessorImage, frozen } from "./extensions";
+import { OperationQueue } from "./operation-queue";
+import type { QueuedOperation } from "./types";
 import { createBuiltinExtensions } from "./builtin-extensions";
 import { cleanupCopyOptions, managedCleanupPages, managedCleanupPrompt } from "./builtins/cleanup";
 import { checkedDiagramImageSettings, DEFAULT_DIAGRAM_IMAGE_SETTINGS, DEFAULT_DIAGRAM_REFINEMENT_PROMPT, diagramEntries, diagramMode, diagramRecipePayload, hasDiagramIssue, rebaseDiagramLinks, replaceDiagram } from "./builtins/diagrams";
@@ -172,6 +174,76 @@ async function hash(value: string|Uint8Array) {
 }
 
 export default class SupernoteTranscripts extends Plugin implements Controller {
+  private get operationKey(){return this.devicePrefix+":operation-receipts-v1";}
+  private readonly operations = new OperationQueue({
+    changed:()=>this.emit(),
+    ready:()=>{
+      if(this.disposed||this.task||this.progress.running||this.workflowRunning||this.manualStart||this.manualSources.size)return "busy";
+      if(!this.active||this.progress.budgetBlocked||this.progress.executionBlocked||this.stateStorageIssue||this.supportStorageIssue)return "paused";
+      return "ready";
+    },
+    save:rows=>{
+      if(rows.length)localStorage.setItem(this.operationKey,JSON.stringify(rows));
+      else localStorage.removeItem(this.operationKey);
+    },
+    execute:(request,binding)=>this.executeQueued(request,binding),
+  });
+  get operationQueue(){return this.operations.rows;}
+  cancelOperation(id:string){this.operations.cancel(id);}
+  resumeOperation(id:string){this.operations.resume(id);}
+  private operationBinding(request:QueuedOperation){
+    if(!("source" in request))return this.provider;
+    const state=this.store.notebooks[request.source],rule=this.workRule(request.source);
+    if(!state||!rule||!this.workSelected(request.source))throw Error("This source is no longer available.");
+    // A range belongs to these specific pages, even if the notebook is reordered.
+    const pages=request.kind==="reprocess"&&request.range.trim()
+      ?selectedPageNumbers(request.range,state.desired.length).map((n:number)=>state.desired[n-1]?.id):undefined;
+    const issue=request.kind==="retry-page"?state.pageIssues?.[request.pageId]:
+      request.kind==="retry-notebook"?[state.executionIssue,state.legacyPageFailure,state.error]:undefined;
+    return JSON.stringify([this.provider,rule.id,rule.profileId,state.output,pages,issue]);
+  }
+  queueOperation(request:QueuedOperation):boolean {
+    if(!this.task&&!this.progress.running&&!this.workflowRunning&&!this.manualStart&&!this.operations.occupied)return false;
+    if(this.disposed||this.initializing)throw Error("Wait for the plugin to finish loading.");
+    this.assertStateReady();
+    if(this.progress.budgetBlocked||this.progress.executionBlocked)throw Error("Resolve the active queue issue before adding work.");
+    if("source" in request&&!this.aiEnabled)throw Error("Enable AI recognition first.");
+    const label=request.kind==="processor"?this.extensionHost.definition(request.processorId).name:
+      ({cleanup:"Clean up transcript",reprocess:"Re-recognize pages",digest:"Generate digest",diagram:"Refine diagram",transcribe:"Transcribe",update:"Update transcripts","retry-digest":"Retry digest","retry-page":"Retry page","retry-notebook":"Retry notebook"})[request.kind];
+    if(request.kind==="processor"&&this.extensionHost.registration(request.processorId)!==request.registration)
+      throw Error("This processor changed. Reopen the form.");
+    this.operations.add(request,label,this.operationBinding(request));
+    return true;
+  }
+  private async executeQueued(request:QueuedOperation,binding:string){
+    this.assertStateReady();
+    if(binding!==this.operationBinding(request))throw Error("The source, page selection or provider changed. Review the operation and submit it again.");
+    if("source" in request&&request.kind!=="retry-notebook"&&request.kind!=="retry-page"&&this.sourcePaused(request.source,true))throw Error("This source is paused or needs attention. Review it before submitting again.");
+    switch(request.kind){
+      case "cleanup":return this.cleanupDocument(request.source,request.options);
+      case "processor":return this.extensionUi.processSource(request.processorId,request.source,request.options,request.registration);
+      case "reprocess":return this.reprocessPages(request.source,request.range,request.outdatedOnly);
+      case "diagram":return this.retryDiagram(request.source,request.pageId,request.id,request.review);
+      case "transcribe":return this.runTranscriptionSelection(request.selection,request.options,false,false);
+      case "update":return this.update();
+      case "retry-page":
+      case "retry-notebook":{
+        const state=this.store.notebooks[request.source];
+        if(state.paused||this.workRule(request.source)?.paused)throw Error("Resume this source before retrying.");
+        const revision=this.manualCancelRevision;
+        if(request.kind==="retry-page")await this.retryPage(request.source,request.pageId);
+        else await this.retryNotebook(request.source);
+        if(this.manualCancelRevision!==revision)throw Error("Paused before retry. Continue from Queue.");
+        return this.runTranscriptionSelection({kind:"file",path:request.source},{},true);
+      }
+      case "retry-digest":
+      case "digest":{
+        const result=request.kind==="digest"?await this.generateDigest(request.options):await this.retryDigestRun(request.runId,request.options);
+        if(result.stage==="failed"||result.stage==="uncertain")throw Error(result.issues[0]?.message??"Review Digest history.");
+      }
+    }
+  }
+
   config = freshConfig();
   store = freshStore();
   progress = emptyProgress();
@@ -828,7 +900,8 @@ export default class SupernoteTranscripts extends Plugin implements Controller {
     return () => this.listeners.delete(listener);
   }
   private emit() {
-    this.progress.pending = this.store.queue.length;
+    this.progress.pending = this.store.queue.length + this.operations.pending;
+    this.operations.wake();
     for (const listener of this.listeners) listener();
   }
   private stage(stage: string, detail: string) {
@@ -872,6 +945,11 @@ export default class SupernoteTranscripts extends Plugin implements Controller {
     return this.extensionUiAdapter??=createExtensionUiHost({registry:this.extensionHost,
       config:()=>this.config,notebook:source=>this.displayStore.notebooks[source],format:source=>this.sourceFormat(source),
       busy:()=>this.initializing||!!this.task||this.workflowRunning||this.progress.running,
+      canQueue:source=>{
+        const state=this.store.notebooks[source];
+        return !this.initializing&&!!state&&!Object.keys(state.editConflicts??{}).length&&
+          (state.status==="current"||this.progress.activeSource===source||this.store.queue.some(task=>task.source===source));
+      },
       aiEnabled:()=>this.aiEnabled,blocked:()=>this.stateStorageIssue??this.supportStorageIssue,
       disposed:()=>this.disposed,signal:this.extensionAbort.signal,
       processSource:(id,source,options)=>this.processSourceExtension(id,source,options)});
@@ -1001,6 +1079,8 @@ export default class SupernoteTranscripts extends Plugin implements Controller {
       state.pageIssues?.[page.id]?.fingerprint!==page.fingerprint);
   }
   async onload() {
+    try{this.operations.restore(JSON.parse(localStorage.getItem(this.operationKey)??"[]"));}
+    catch{new Notice("Could not read queued operation history. Review results before submitting work again.");}
     const data = await this.loadData();
     if(this.platform==="desktop"&&localStorage.getItem(`${this.devicePrefix}:ai`)===null){
       localStorage.setItem(`${this.devicePrefix}:ai`,"false");localStorage.setItem(`${this.devicePrefix}:auto`,"false");localStorage.setItem(`${this.devicePrefix}:paused`,"true");
@@ -1189,6 +1269,7 @@ export default class SupernoteTranscripts extends Plugin implements Controller {
     this.emit();
   }
   onunload() {
+    this.operations.close();
     this.disposed = true;
     this.extensionAbort.abort();
     this.registry?.dispose();
@@ -1501,11 +1582,13 @@ export default class SupernoteTranscripts extends Plugin implements Controller {
     }):operation();
   }
   private async runDigestOperation<T>(operation:()=>Promise<T>):Promise<T>{
+    const cancellation=this.manualCancelRevision;
     this.assertStateReady();
     if(this.settingsPersistencePending)throw Error("Save or resolve settings before generating a digest.");
     if(this.workflowRunning)throw Error("A digest workflow is already running.");
     if(this.task||this.workflowRunning)throw Error("Wait for the current transcript operation to finish before starting a digest.");
     return this.withDigestLock(async()=>{
+      if(cancellation!==this.manualCancelRevision||this.disposed)throw Error("Paused before starting this operation.");
       if(this.workflowRunning||this.task||this.settingsPersistencePending)throw Error("Another operation or settings change started before this digest. Wait for it to finish.");
       this.beginDigestWork();
       try{
@@ -2386,10 +2469,12 @@ export default class SupernoteTranscripts extends Plugin implements Controller {
     await this.runManualEntries(entries, request);
   }
   async transcribeSelection(selection: SourceSelection, options: TranscriptionOptions = {}): Promise<void> {
-    if(this.workflowRunning)throw Error("Wait for the digest workflow before starting a transcription.");
+    // A regular recognition run accepts new entries directly. Other owners
+    // must release their provider and publication locks before admission.
+    if((this.workflowRunning||!this.updateOperation)&&this.queueOperation({kind:"transcribe",selection,options}))return;
     await this.runTranscriptionSelection(selection, options, false);
   }
-  private async runTranscriptionSelection(selection: SourceSelection, options: TranscriptionOptions, resumeQueued: boolean) {
+  private async runTranscriptionSelection(selection: SourceSelection, options: TranscriptionOptions, resumeQueued: boolean, background=!resumeQueued) {
     const request = this.prepareManualRequest();
     await submitTranscriptionSelection(selection, options, {
       platform: this.platform,
@@ -2401,7 +2486,7 @@ export default class SupernoteTranscripts extends Plugin implements Controller {
       reservedOutput: output => isDataPath(output,this.activeSupportFolder),
       savedRun: resumeQueued ? source => this.store.queue.find(task=>task.source===source)?.run : undefined,
       resolvePromptFile: (source,ref) => this.resolveFilePrompt("recognition",source,ref),
-      admit: entries => this.runManualEntries(entries, request, { resumeQueued, background: !resumeQueued }),
+      admit: entries => this.runManualEntries(entries, request, { resumeQueued, background }),
     });
   }
   private prepareManualRequest() {
@@ -2553,7 +2638,7 @@ export default class SupernoteTranscripts extends Plugin implements Controller {
       return;
     }
     const operation=this.startUpdate(false,true);this.manualStart=operation;
-    try{await operation;}catch(error){await this.retireManualQueue();throw error;}finally{if(this.manualStart===operation)this.manualStart=null;}
+    try{await operation;}catch(error){await this.retireManualQueue();throw error;}finally{if(this.manualStart===operation)this.manualStart=null;this.operations.wake();}
     if(this.manualSources.size&&!this.stop&&!this.disposed&&this.active&&!this.progress.budgetBlocked&&!this.progress.executionBlocked)return this.drainManualQueue();
     if(this.progress.budgetBlocked||this.progress.executionBlocked||this.stop||this.disposed||!this.active)await this.retireManualQueue();
   }
@@ -2567,6 +2652,7 @@ export default class SupernoteTranscripts extends Plugin implements Controller {
     return this.startUpdate(automatic,false);
   }
   private async startUpdate(automatic=false,manualOnly=false,digestRefresh=false):Promise<void>{
+    const cancellation=this.manualCancelRevision;
     if(this.workflowRunning&&!digestRefresh)throw Error("Wait for the digest workflow before starting another transcript update.");
     const assertDigestRefresh=()=>{if(digestRefresh&&(!this.workflowRunning||!this.workflowRefreshing||this.stop||this.disposed||!this.active))throw Error("The digest refresh was paused before transcription could start.");};
     assertDigestRefresh();
@@ -2585,6 +2671,7 @@ export default class SupernoteTranscripts extends Plugin implements Controller {
     if(this.workflowRunning&&!digestRefresh)throw Error("Wait for the digest workflow before starting another update.");
     assertDigestRefresh();
     if(this.task){await this.task;if(manualOnly&&this.manualSources.size&&!this.stop&&!this.progress.budgetBlocked&&!this.progress.executionBlocked)await this.startUpdate(false,true);return;}
+    if(cancellation!==this.manualCancelRevision||this.disposed)throw Error("Paused before starting this operation.");
     this.historyProtectedSources.clear();
     this.presentationRefreshSources.clear();
     if(manualOnly){if(this.manualAuthorizationRevision!==this.manualCancelRevision)throw Error("This manual request was canceled by a pause.");this.stop=false;}
@@ -2626,6 +2713,7 @@ export default class SupernoteTranscripts extends Plugin implements Controller {
   }
   pause() {
     this.stop = true;
+    this.operations.pause();
     for(const controller of this.pageExtensionOperations)controller.abort();
     this.manualCancelRevision++;
     for(const task of this.store.queue.filter(item=>item.manual))this.releaseManualTask(task);
@@ -2643,6 +2731,7 @@ export default class SupernoteTranscripts extends Plugin implements Controller {
     this.stop = false;
     this.setPaused(false);
     await this.update();
+    if(!this.stop)this.operations.resume();
   }
   async retry() {
     this.assertStateReady();
@@ -3092,11 +3181,30 @@ export default class SupernoteTranscripts extends Plugin implements Controller {
       }
       // Markdown (including a choice synced from another device) can change
       // without any new ink. Refresh ownership/presentation on Update too.
-      const outputChanged=!!state.publishedHash&&await this.app.vault.adapter.exists(state.output)&&
-        await hash(await this.app.vault.adapter.read(state.output))!==state.publishedHash;
-      if(outputChanged||state.output!==entry.output||state.ruleId!==entry.ruleId)this.presentationRefreshSources.add(entry.path);
+      const output = state.publishedHash && await this.app.vault.adapter.exists(state.output)
+        ? await this.app.vault.adapter.read(state.output)
+        : undefined;
+      const outputChanged=!!state.publishedHash &&
+        (output===undefined||await hash(output)!==state.publishedHash);
+      // Local display preferences, cached presentation changes and deleted
+      // Markdown can require publication with the very same notebook revision.
+      const presentationChanged=state.status==="current"&&output!==undefined&&!outputChanged&&
+        output!==buildMarkdown(state,this.pageHeadingsFor(state));
+      if(outputChanged||presentationChanged||state.output!==entry.output||state.ruleId!==entry.ruleId)
+        this.presentationRefreshSources.add(entry.path);
+      const rule=this.workRule(entry.path);
+      const diagramPending=diagramMode(this.config.diagrams,rule?.diagrams)==="generate"&&
+        diagramEntries(state).some(diagram=>!diagram.generatedPath&&(!diagram.issue||diagram.generationPending));
+      // Explicit Update normally checks all pages. An unchanged revision whose
+      // complete inventory and exact publication are already saved needs only
+      // the discovery checks above. Still recheck bounded automatic inventories,
+      // unfinished jobs and outstanding reconciliation or publication work.
+      const needsFullCheck=!this.automaticRun&&(
+        state.status!=="current"||!state.desired.length||state.lastFullCheckRevision!==entry.revision||
+        !state.publishedHash||!state.publishedPages?.length||state.forcePending?.length||state.retryRun||diagramPending
+      );
       if (
-        !this.automaticRun ||
+        needsFullCheck ||
         state.revision !== entry.revision ||
         state.output !== entry.output ||
         state.ruleId !== entry.ruleId ||
@@ -3105,7 +3213,7 @@ export default class SupernoteTranscripts extends Plugin implements Controller {
         (state.status === "queued"&&(!this.automaticRun||this.automaticWorkAvailable(entry))) ||
         (this.automaticRun&&this.automaticWorkAvailable(entry)) ||
         (!this.automaticRun&&state.status==="partial"&&pendingPages(state).length>0) ||
-        outputChanged ||
+        outputChanged || presentationChanged ||
         (state.status === "conflict" && state.error?.startsWith("Shared transcript")) ||
         state.legacy
       ) {
@@ -3161,12 +3269,13 @@ export default class SupernoteTranscripts extends Plugin implements Controller {
     // Refresh every changed notebook before the first AI request. Unchanged
     // filesystem revisions reuse their last inventory; a model change alone
     // does not invalidate handwriting or trigger historical recognition.
+    const queued=new Set(this.store.queue.map(task=>task.source));
     const changed=[...entries.values()].filter(entry=>{
       const state=this.store.notebooks[entry.path];
-      return !state?.executionIssue&&!state?.legacyPageFailure&&!this.sourcePaused(entry.path)&&(!this.automaticRun||this.automaticWorkAvailable(entry));
+      return queued.has(entry.path)&&!state?.executionIssue&&!state?.legacyPageFailure&&!this.sourcePaused(entry.path)&&(!this.automaticRun||this.automaticWorkAvailable(entry));
     });
     this.progress.activePage=undefined;this.progress.checked=0;this.progress.total=changed.length;
-    this.stage("Checking notebook pages",`Refreshing ${changed.length} changed notebooks before recognition.`);
+    if(changed.length)this.stage("Checking notebook pages",`Checking ${changed.length} notebook(s) that need work. No AI requests during this step.`);
     const inventoryReader=this.reader(false);
     await inventoryNotebooks(changed,{open:(path:string)=>inventoryReader.open(path,this.checkOptions(path))},{
       retain:true,
@@ -3878,6 +3987,7 @@ export default class SupernoteTranscripts extends Plugin implements Controller {
         // The original attachment and transcript are durable before any optional
         // image request. Image errors remain visible without discarding text.
         for(const diagram of this.diagramEntries(entry.path)){
+          if(diagram.generatedPath||diagram.issue&&!diagram.generationPending)continue;
           if(!mayStart()||shared&&lease&&!await shared.checkLease(lease))break;
           this.stage("Refining diagram",`${entry.relative} — ${diagram.id}`);
           const updated=await this.generateDiagram(entry.path,diagram,false,diagramSettings.preferGenerated===true,
@@ -3908,7 +4018,10 @@ export default class SupernoteTranscripts extends Plugin implements Controller {
       if (leaseLost){state.status="queued";state.error="Another device took priority; completed pages are saved.";}
       else if (entry.documentFormat && !this.aiEnabled && state.status === "queued")
         state.error = "Some pages have no selectable text. Enable AI recognition to transcribe scanned pages and images.";
-      if (!leaseLost&&stillOwns()&&(this.aiEnabled || recognized > 0 || Object.keys(state.pages).length>0 || Object.keys(state.deviceOcr??{}).length>0)) await this.publish(state, before,publicationId);
+      if (!leaseLost&&stillOwns()&&(this.aiEnabled || recognized > 0 || Object.keys(state.pages).length>0 || Object.keys(state.deviceOcr??{}).length>0)){
+        this.stage("Saving transcript",entry.relative);
+        await this.publish(state, before,publicationId);
+      }
       await this.recordDigestInput(state);
       if (state.status === "current") delete state.promptRun;
       await this.persist();
@@ -4833,6 +4946,7 @@ export default class SupernoteTranscripts extends Plugin implements Controller {
     return this.queueEstimate(source,selected);
   }
   async reprocessPages(source: string, range: string, outdatedOnly = false) {
+    const cancellation=this.manualCancelRevision;
     this.assertStateReady();
     if(this.task||this.workflowRunning)throw Error("Pause and wait for active work before re-recognizing pages.");
     await this.refreshSharedSettings();
@@ -4845,6 +4959,7 @@ export default class SupernoteTranscripts extends Plugin implements Controller {
     const effectiveRecipe=await this.effectivePageRecipe(source,resolved.recipe);
     if(outdatedOnly)numbers=numbers.filter(n=>{const p=state.desired[n-1],r=state.pages[p.id];return !r||r.fingerprint!==p.fingerprint||r.recipe!==effectiveRecipe;});
     if(!numbers.length)throw Error(outdatedOnly?"All selected pages already use the current recognition settings.":"Enter pages such as 3, 8-12.");
+    if(cancellation!==this.manualCancelRevision||this.disposed)throw Error("Paused before starting this operation.");
     await this.manual(source,numbers,true,numbers.map(n=>state.desired[n-1].id));
   }
   private cleanupProfile(profile:Profile,model?:string):Profile {
@@ -4884,6 +4999,7 @@ export default class SupernoteTranscripts extends Plugin implements Controller {
   private async processDocument(source:string,options:{saveCopy?:boolean;copyPath?:string;model?:string;extraInstructions?:string;removePageComments?:boolean;prompt?:PromptRef;promptFile?:PromptFileRef},
     extension?:{definition:SourceProcessorExtension;override:ExtensionConfiguration}){
     options={...options};
+    const cancellation=this.manualCancelRevision;
     const action=extension?"processing this source":"cleaning a document";
     if(options.removePageComments&&!options.saveCopy)throw Error("Page links can be removed only from a separate cleaned copy. The mirrored transcript keeps its page references.");
     if(options.extraInstructions!==undefined&&(typeof options.extraInstructions!=="string"||options.extraInstructions.length>10000))throw Error("Keep additional cleanup instructions within 10,000 characters.");
@@ -4901,6 +5017,7 @@ export default class SupernoteTranscripts extends Plugin implements Controller {
     const template=extension?undefined:resolvePromptVersion(this.config.promptLibrary??[],options.prompt,"cleanup");
     const promptFile=!extension&&(options.promptFile||!template)?await this.resolveFilePrompt("cleanup",source,options.promptFile):undefined;
     if(this.task||this.workflowRunning)throw Error(`Pause and wait for active requests before ${action}.`);
+    if(cancellation!==this.manualCancelRevision||this.disposed)throw Error("Paused before starting this operation.");
     const promptRevision=promptFile?undefined:template?{id:template.id,revision:template.revision}:this.promptBinding("cleanup")?.ref;
     if(oneTime)this.assertOutputOwner(source,original.output,true);
     const wasPaused=this.progress.paused;
@@ -5160,6 +5277,7 @@ export default class SupernoteTranscripts extends Plugin implements Controller {
     }finally{if(heartbeat)clearInterval(heartbeat);if(shared&&lease)await shared.release(lease);}
   }
   async manual(path: string, range: string | number[], force = false, selectedIds?: string[]) {
+    const cancellation=this.manualCancelRevision;
     this.assertStateReady();
     this.assertAttemptStorageReady();
     if (force && !this.aiEnabled)
@@ -5168,6 +5286,7 @@ export default class SupernoteTranscripts extends Plugin implements Controller {
       );
     if (this.task||this.workflowRunning) throw new Error("An update is already running.");
     await this.refreshSharedSettings();
+    if(cancellation!==this.manualCancelRevision||this.disposed)throw Error("Paused before starting this operation.");
     this.assertSharedSettings(path);
     if(this.task||this.workflowRunning)throw Error("An update is already running.");
     const rule = this.workRule(path);

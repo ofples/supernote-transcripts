@@ -11,6 +11,7 @@ interface UiHostPort {
   notebook(source:string):NotebookState|undefined;
   format(source:string):string|undefined;
   busy():boolean;
+  canQueue?(source:string):boolean;
   aiEnabled():boolean;
   blocked():string|undefined;
   disposed():boolean;
@@ -58,9 +59,13 @@ export function createExtensionUiHost(port:UiHostPort):ExtensionUiController {
     const required=action.requires??[];
     if(required.includes("file")&&context.sourceKind!=="file")return {visible:false};
     let disabledReason=required.some(requirement=>["idle","complete","ai"].includes(requirement))?port.blocked():undefined;
-    if(!disabledReason&&required.includes("transcript")&&!context.hasTranscript)disabledReason="Transcribe this source first.";
-    if(!disabledReason&&required.includes("complete")&&!context.complete)disabledReason="Finish transcription and resolve page changes first.";
-    if(!disabledReason&&required.includes("idle")&&context.busy)disabledReason="Wait for the current operation to finish.";
+    // Only host-owned forms may defer completion checks. Custom callbacks
+    // still require the exact availability declared by their extension.
+    const deferred=context.busy && context.source && !action.run &&
+      (action.intent==="open-cleanup"||action.intent==="open-source-processor") && port.canQueue?.(context.source);
+    if(!disabledReason&&!deferred&&required.includes("transcript")&&!context.hasTranscript)disabledReason="Transcribe this source first.";
+    if(!disabledReason&&!deferred&&required.includes("complete")&&!context.complete)disabledReason="Finish transcription and resolve page changes first.";
+    if(!disabledReason&&!deferred&&required.includes("idle")&&context.busy)disabledReason="Wait for the current operation to finish.";
     if(!disabledReason&&required.includes("ai")&&!context.aiEnabled)disabledReason="Enable AI recognition first.";
     try{
       const extra=action.available?.(context);

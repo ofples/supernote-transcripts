@@ -96,6 +96,16 @@ Neighbor pages are context only; the request targets only the pending pages. Gro
 
 Device OCR text may be shown provisionally while AI recognition is still pending. It is separate from saved AI recognition and is supplied only as a secondary hint; the page image remains authoritative. OCR text is not a completed or verified transcript. Review the recognized Markdown against the original handwriting.
 
+### Add work while updating
+
+While recognition is running, open a notebook’s details and select **Clean up transcript**. Choose the copy destination and instructions, then **Add to queue**. Source summaries, page re-recognition, diagram refinement, digests, individual retries and another update can also wait. The current recognition batch finishes first. A new transcription submitted during recognition can still join the notebook queue.
+
+**Queue → Queued actions** lists the follow-up work in submission order. Cancel waiting work, resume paused items, or review and dismiss an issue. An operation rechecks the current source and destination when its turn arrives. Cleanup needs a fully recognized transcript. It cannot proceed if pages still need recognition, the source is paused, or there are unresolved edits.
+
+Keep Obsidian open for these actions. If it closes, the device retains a notice of unfinished actions. It does not save their private instructions or automatically repeat requests. Check the transcript and History before submitting one again.
+
+Update checks source revisions and saved Markdown first. Unchanged, fully checked notebooks skip the processing pass. When a file does need work, Queue shows the current step, including checking, recognition and saving the transcript.
+
 ### Careful mode progress
 
 In Careful mode, Queue shows the page currently being prepared and labels a neighboring image as **Context page**. The active request’s target pages are shown separately from context pages. Nearby images rendered for one group may be reused by later groups while they remain in the temporary in-memory cache. Image preparation runs one group at a time, while AI requests can still run in parallel. If you pause during a render, the current image finishes and no new images start. An AI request already in flight may finish.

@@ -2735,6 +2735,25 @@ test("a desktop mount reuses Nomad results and publishes safely without paying t
   assert.equal(Object.keys(b.plugin.store.notebooks[local].pages).length,3);
   await b.plugin.update();assert.equal(b.calls.length,1);
 });
+test("Update keeps unchanged completed notebooks out of the working queue and repairs deleted Markdown",async()=>{
+  const f=fixture(1);
+  await f.plugin.update();
+  const original=f.files.get("Mirror/a.md"), open=f.reader.open, calls=f.calls.length;
+  let opened=0;
+  f.reader.open=async(...args)=>{opened++;return open(...args);};
+  const stages=[];
+  const stop=f.plugin.subscribe(()=>stages.push([f.plugin.progress.activeSource,f.plugin.progress.stage]));
+  await f.plugin.update();
+  assert.equal(opened,0);
+  assert.ok(stages.every(([source])=>!source));
+  f.files.delete("Mirror/a.md");
+  await f.plugin.update();
+  stop();
+  assert.ok(opened>0);
+  assert.ok(stages.some(([path,stage])=>path===source&&stage==="Saving transcript"));
+  assert.equal(f.calls.length,calls);
+  assert.equal(f.files.get("Mirror/a.md"),original);
+});
 test("header presentation changes reuse cached pages and preserve hidden page provenance when formatting is off",async()=>{
   const f=fixture(2);f.plugin.config.profiles[0].preserveFormatting=false;await f.plugin.update();assert.ok(f.files.get("Mirror/a.md").includes("## Page 1"));
   f.plugin.showPageHeadings=false;await f.plugin.update();
@@ -5672,4 +5691,125 @@ test("scheduled refresh awaits the selected transport once, stops on incomplete 
     const run=await f.plugin.generateDigest({mode:"excerpts",refresh:transport,folder:"Digests"});
     assert.equal(run.stage,"failed");assert.deepEqual(calls,[transport]);
   }
+});
+
+
+// No external requests: hold the first fixture response to exercise real overlap.
+async function holdRecognition(){
+  const f=fixture(1);
+  f.plugin.initializing=false;
+  f.plugin.config.continuous=true;
+  enableCleanupApi(f);cleanupResponse(f);
+  const answerRequest=globalThis.__response;
+  let release,started;
+  const first=new Promise(resolve=>{started=resolve;});
+  const gate=new Promise(resolve=>{release=resolve;});
+  globalThis.__response=async req=>{
+    if(!f.calls.length){started();await gate;}
+    return answerRequest(req);
+  };
+  const batch=f.plugin.update();
+  await first;
+  return {...f,batch,release};
+}
+async function finishOperations(plugin){
+  for(let i=0;i<500;i++){
+    if(!plugin.operationQueue.some(item=>["running","waiting"].includes(item.status)))return;
+    await new Promise(resolve=>setTimeout(resolve,5));
+  }
+  assert.fail("Queue did not settle");
+}
+test("operation queue: active recognition accepts cleanup, copies its arguments and drains in order",async()=>{
+  const f=await holdRecognition(),p=f.plugin;
+  const item=p.extensionUi.snapshot({view:"details",source}).find(x=>x.id==="cleanup");
+  assert.equal(item.actions[0].disabledReason,undefined);
+  const options={saveCopy:true,copyPath:"Mirror/First.md",extraInstructions:"private fixture instruction"};
+  assert.equal(p.queueOperation({kind:"cleanup",source,options}),true);
+  assert.throws(()=>p.queueOperation({kind:"cleanup",source,options}),/already in the queue/);
+  options.copyPath="Mirror/Second.md";
+  p.queueOperation({kind:"cleanup",source,options});
+  assert.equal(f.calls.length,0);
+  assert.deepEqual(p.operationQueue.map(row=>row.status),["waiting","waiting"]);
+  assert.doesNotMatch(localStorage.getItem(p.operationKey),/private fixture/);
+  f.release();await f.batch;await finishOperations(p);
+  assert.deepEqual(p.operationQueue,[]);
+  assert.equal(f.calls.length,3);
+  assert.deepEqual([...f.files.keys()].filter(k=>/^Mirror\/(First|Second)/.test(k)),["Mirror/First.md","Mirror/Second.md"]);
+  assert.equal(p.queueOperation({kind:"update"}),false);
+});
+test("operation queue: failure remains actionable, cancellation skips work, later jobs still run",async()=>{
+  const f=await holdRecognition(),p=f.plugin;
+  const add=copyPath=>p.queueOperation({kind:"cleanup",source,options:{saveCopy:true,copyPath}});
+  add("Mirror/Occupied.md");add("Mirror/Cancelled.md");add("Mirror/Last.md");
+  f.files.set("Mirror/Occupied.md","keep");
+  p.cancelOperation(p.operationQueue[1].id);
+  f.release();await f.batch;await finishOperations(p);
+  assert.equal(f.files.get("Mirror/Occupied.md"),"keep");
+  assert(!f.files.has("Mirror/Cancelled.md"));assert(f.files.has("Mirror/Last.md"));
+  assert.equal(p.operationQueue.length,1);assert.match(p.operationQueue[0].error,/already exists/);
+  p.cancelOperation(p.operationQueue[0].id);assert.deepEqual(p.operationQueue,[]);
+});
+test("operation queue: pause and explicit resume retain waiting work without background dispatch",async()=>{
+  const f=await holdRecognition(),p=f.plugin;
+  p.queueOperation({kind:"cleanup",source,options:{saveCopy:true,copyPath:"Mirror/After pause.md"}});
+  p.pause();f.release();await f.batch;
+  assert.equal(p.operationQueue[0].status,"paused");assert.equal(f.calls.length,1);
+  p.resumeOperation(p.operationQueue[0].id);await finishOperations(p);
+  assert.deepEqual(p.operationQueue,[]);assert.equal(f.calls.length,2);
+  assert.equal(p.progress.paused,true);
+});
+test("operation queue: unloading never replays paid jobs and leaves a reviewable receipt",async()=>{
+  const f=await holdRecognition(),p=f.plugin;
+  p.queueOperation({kind:"cleanup",source,options:{}});
+  p.onunload();f.release();await f.batch;
+  const saved=JSON.parse(localStorage.getItem(p.operationKey));
+  const next=fixture(1);next.plugin.operations.restore(saved);
+  assert.equal(next.plugin.operationQueue[0].status,"failed");
+  assert.match(next.plugin.operationQueue[0].error,/before this could start/);
+  assert.equal(next.calls.length,0);
+});
+test("operation queue: provider replacement and stale page targeting fail before dispatch",async()=>{
+  const f=await holdRecognition(),p=f.plugin;
+  const registration=p.extensionUi.snapshot({view:"details",source}).find(x=>x.id==="summary").registration;
+  p.queueOperation({kind:"processor",processorId:"summary",registration,source,options:{}});
+  p.queueOperation({kind:"reprocess",source,range:"1",outdatedOnly:false});
+  f.release();await f.batch;
+  p.store.notebooks[source].desired[0].id="different";
+  p.config.rules[0].profileId="other";
+  await finishOperations(p);
+  assert.equal(f.calls.length,1);
+  assert.deepEqual(p.operationQueue.map(x=>x.status),["failed","failed"]);
+});
+
+test("operation queue: digest, summary, re-recognition and update share the same serial tail",async()=>{
+  const f=await holdRecognition(),p=f.plugin;
+  const registration=p.extensionUi.snapshot({view:"details",source}).find(x=>x.id==="summary").registration;
+  const sequence=[];
+  p.subscribe(()=>{
+    const running=p.operationQueue.find(x=>x.status==="running")?.label;
+    if(running&&sequence.at(-1)!==running){
+      sequence.push(running);
+      if(running==="Source summary")sourceProcessorResponse(f,"Fixture summary.");
+      if(running==="Re-recognize pages")cleanupResponse(f);
+    }
+  });
+  p.queueOperation({kind:"digest",options:{mode:"excerpts",refresh:"none",folder:"Digests"}});
+  p.queueOperation({kind:"processor",processorId:"summary",registration,source,options:{copyPath:"Mirror/Review.md"}});
+  p.queueOperation({kind:"reprocess",source,range:"1",outdatedOnly:false});
+  p.queueOperation({kind:"update"});
+  f.release();await f.batch;await finishOperations(p);
+  assert.deepEqual(p.operationQueue,[]);
+  assert.deepEqual(sequence,["Generate digest","Source summary","Re-recognize pages","Update transcripts"]);
+  assert.equal(p.digestWorkflowStatus.runs[0].stage,"complete");
+  assert.match(f.files.get("Mirror/Review.md"),/Fixture summary/);
+  assert.equal(f.calls.length,3);
+});
+test("operation queue: pausing while cleanup is checking settings prevents dispatch",async()=>{
+  const f=await holdRecognition(),p=f.plugin;
+  p.queueOperation({kind:"cleanup",source,options:{}});
+  f.release();await f.batch;
+  const refresh=p.refreshSharedSettings.bind(p);
+  p.refreshSharedSettings=async()=>{p.pause();await refresh();};
+  await finishOperations(p);
+  assert.equal(f.calls.length,1);assert.match(p.operationQueue[0].error,/Paused/);
 });
